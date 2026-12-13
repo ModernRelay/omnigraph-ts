@@ -60,9 +60,9 @@ describe('branches resource', () => {
   it('listDetailed preserves absent/null heads and pending retirement in public types', async () => {
     // These assignments and type assertions are checked by tsconfig.test.json,
     // so a generated DTO cannot silently make an unreadable branch look ready.
-    const notReady: BranchDetail = { name: 'not-ready' };
+    const notReady: BranchDetail = { name: 'not-ready', writerEpoch: 0, held: false };
     const retiring: BranchDetail = {
-      name: 'retiring', head: null, updatedAt: null, retirementPending: true,
+      name: 'retiring', head: null, updatedAt: null, retirementPending: true, writerEpoch: 2, held: false,
     };
     expectTypeOf<BranchDetail['head']>().toEqualTypeOf<Commit | null | undefined>();
     expectTypeOf<BranchDetail['updatedAt']>().toEqualTypeOf<number | null | undefined>();
@@ -70,8 +70,8 @@ describe('branches resource', () => {
     const { fetch } = stubFetch({ body: {
       branches: ['not-ready', 'retiring'],
       details: [
-        { name: 'not-ready' },
-        { name: 'retiring', head: null, updated_at: null, retirement_pending: true },
+        { name: 'not-ready', writer_epoch: 0, held: false },
+        { name: 'retiring', head: null, updated_at: null, retirement_pending: true, writer_epoch: 2, held: false },
       ],
     } });
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });

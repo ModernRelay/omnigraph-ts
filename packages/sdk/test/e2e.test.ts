@@ -14,6 +14,8 @@ import Omnigraph, {
   ForbiddenError,
   BranchMergeOutcome,
   LoadMode,
+  LoadOnError,
+  LoadStatus,
   NotFoundError,
   PreconditionFailedError,
   RangeNotSatisfiableError,
@@ -147,11 +149,9 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       expect(await findPerson('main', 'contract-refusal')).toEqual(before);
     });
 
-    it('SERVER_VERSION constant matches /healthz major.minor', async () => {
+    it('the running server matches the pinned release exactly', async () => {
       const h = await og.health();
-      const sdkMajorMinor = SERVER_VERSION.split('.').slice(0, 2).join('.');
-      const serverMajorMinor = h.version.split('.').slice(0, 2).join('.');
-      expect(serverMajorMinor).toBe(sdkMajorMinor);
+      expect(h.version).toBe(SERVER_VERSION);
     });
   });
 
@@ -168,7 +168,7 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
         baseUrl: BASE_URL, token: 'reader-token', graphId: GRAPH_ID,
       });
       // A working graph credential is neither the graph_list permit nor an
-      // admitted identity. In 0.17.1 the two inventory routes remain distinct.
+      // admitted identity. The two inventory routes remain distinct.
       expect((await reader.snapshot()).datasets.length).toBeGreaterThan(0);
       await expect(reader.graphs.list()).rejects.toMatchObject({
         name: 'ForbiddenError', status: 403, code: 'forbidden', outcomeUnknown: false,
@@ -264,6 +264,8 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       expect(listing.branches).toEqual(await og.branches.list());
       expect(listing.details.map((d) => d.name)).toEqual(listing.branches);
       const detail = listing.details.find((d) => d.name === name)!;
+      expect(detail.writerEpoch).toBeGreaterThanOrEqual(0);
+      expect(typeof detail.held).toBe('boolean');
       expect(detail.from).toBe('main');
       expect(detail.fromCommitId).toBe(created.fromCommitId);
       expect(detail.head).toBeTruthy();
@@ -401,6 +403,13 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
         mode: LoadMode.MERGE,
         data: JSON.stringify({ type: 'Person', data: { name, age: 33 } }) + '\n',
       });
+      expect(result.status).toBe(LoadStatus.PUBLISHED);
+      expect(result.timings?.totalMs).toBeGreaterThanOrEqual(0);
+      expect(result.indexesNotCurrent).toBeInstanceOf(Array);
+      const report = await og.indexStatus({ branch });
+      expect(report.graphBranch).toBe(branch);
+      expect(report.graphManifestVersion).toBe(result.commit!.graphManifestVersion);
+      expect(report.indexes.some((index) => index.typeKey === 'node:Person')).toBe(true);
       expect(result.branch).toBe(branch);
       expect(result.nodes).toEqual([{ name: 'Person', entitiesLoaded: 1 }]);
       expect(result.edges).toEqual([]);
@@ -422,7 +431,7 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
     // Raw NDJSON must reach the actual server with its declared content type.
     // This is the one place the raw x-ndjson request body meets a real
     // server — the unit test only proves the shape against our own mock.
-    it('loadNdjson commits a strict graph batch and the rows are queryable', async () => {
+    it('loadNdjson reports a skipped line and commits the accepted rows', async () => {
       const branch = `e2e-ndjson-${Date.now()}`;
       const name = `e2e-Dave-${Date.now()}`;
       branchesToCleanup.push(branch);
@@ -430,8 +439,18 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
         branch,
         from: 'main',
         mode: LoadMode.MERGE,
-        ndjson: JSON.stringify({ type: 'Person', data: { name, age: 44 } }) + '\n',
+        onError: LoadOnError.SKIP,
+        maxRejected: 1,
+        ndjson: JSON.stringify({ type: 'Person', data: { name, age: 44 } }) + '\ninvalid\n',
       });
+      expect(result.status).toBe(LoadStatus.PUBLISHED);
+      expect(result.rejectedCount).toBe(1);
+      expect(result.rejected?.[0]?.line).toBe(2);
+      const empty = await og.loadNdjson({ branch, ndjson: 'invalid\n', onError: 'skip' });
+      expect(empty.status).toBe(LoadStatus.NOTHING_PUBLISHED);
+      expect(empty.commit).toBeNull();
+      await expect(og.loadNdjson({ branch, ndjson: 'invalid\n', onError: 'skip', maxRejected: 0 }))
+        .rejects.toMatchObject({ outcomeUnknown: false, code: 'bad_request' });
       expect(result.branch).toBe(branch);
       expect(result.nodes).toEqual([{ name: 'Person', entitiesLoaded: 1 }]);
       expect(result.totalEntities).toBe(1);
@@ -685,7 +704,7 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
     });
   });
 
-  describe('0.16 recorded operations and reads', () => {
+  describe('recorded operations and reads', () => {
     it('access reports the maintain action', async () => {
       const access = await og.access();
       expect(access.graphWide).toContain('maintain');
@@ -727,7 +746,7 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       expect(done.operation?.outcome.datasets?.map((d) => d.typeKey)).toEqual(['node:Person']);
     });
 
-    it('cancelling an active run ends it cancelled, or succeeded with a late-cancellation reason', async () => {
+    it('an active run retains the accepted cancellation through completion', async () => {
       // A fixture run takes milliseconds, so cancel concurrently with the
       // submission: the first cancel that finds the record meets it accepted
       // or running unless the run already ended. Retry until one meets an
@@ -735,26 +754,24 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       for (let attempt = 0; attempt < 50; attempt++) {
         const operationId = newOperationId();
         const submit = og.operations.optimize({ operationId });
-        let cancel = await og.operations.cancel(operationId);
-        while (cancel.lookup !== 'found') cancel = await og.operations.cancel(operationId);
+        const first = await og.operations.cancel(operationId);
         await submit;
+        const cancel = first.lookup === 'found' ? first : await og.operations.cancel(operationId);
+        expect(cancel.lookup).toBe('found');
         if (isTerminal(cancel.operation!.state)) continue;
+        expect(cancel.operation!.cancellationRequest).toMatchObject({ by: 'default', at: expect.any(String) });
         const done = await og.operations.wait(operationId, { intervalMs: 20, signal: AbortSignal.timeout(60_000) });
         const op = done.operation!;
+        expect(op.cancellationRequest).toEqual(cancel.operation!.cancellationRequest);
         if (cancel.operation!.state === 'publishing') {
-          // No cancellation is requested once publishing; it finishes.
+          // The request is recorded without signalling the publishing run.
           expect(op.state).toBe(OperationState.SUCCEEDED);
         } else if (op.state === OperationState.CANCELLED) {
           expect(op.publishedCommit).toBeUndefined();
           expect(op.reason).toMatch(/cancelled by/);
         } else {
-          // omnigraph 0.16.0 settles a run's cancellation when it builds the
-          // run's report, but keeps the record running until it writes the
-          // terminal record; a cancel in that window is answered 202 and the
-          // run ends succeeded with no reason. A reason, when present, says
-          // the cancellation arrived late.
           expect(op.state).toBe(OperationState.SUCCEEDED);
-          if (op.reason !== undefined) expect(op.reason).toMatch(/a cancellation arrived after/);
+          expect(op.reason).toBeUndefined();
         }
         return;
       }

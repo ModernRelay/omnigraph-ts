@@ -337,6 +337,18 @@ export class Transport {
     return { response, writes };
   }
 
+  invalidRequest(
+    method: string,
+    path: string,
+    message: string,
+  ): ConfigurationError {
+    return new ConfigurationError({
+      status: 0,
+      message,
+      request: { method, url: this.buildUrl(path) },
+    });
+  }
+
   invalidResponse(
     method: string,
     path: string,

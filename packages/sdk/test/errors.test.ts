@@ -27,6 +27,8 @@ const cases: Array<[number, string, unknown]> = [
   [403, 'not_admitted', NotAdmittedError],
   [503, 'graph_unavailable', GraphUnavailableError],
   [409, 'writer_fenced', WriterFencedError],
+  [409, 'staged_object_expired', ConflictError],
+  [410, 'snapshot_released', GoneError],
   [409, 'branch_exists', ConflictError],
   [409, 'branch_deleted', ConflictError],
   [409, 'branch_not_ready', ConflictError],
@@ -67,14 +69,14 @@ describe('error dispatcher', () => {
       body: {
         error: 'branch main is claimed by another writer', code: 'writer_fenced',
         disposition: { effects: 'none', action: 'refresh' },
-        writer_fenced: { current: 7, held: 6, read: null },
+        writer_fenced: { current: 7, held: 6, read: null, admission: 4, current_admission: 5 },
       },
     });
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
     const error = await og.mutate({ query: 'insert Person { name: "x" }' }).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(WriterFencedError);
     expect(error).toBeInstanceOf(ConflictError);
-    expect(error).toMatchObject({ outcomeUnknown: false, writerFenced: { current: 7, held: 6, read: null } });
+    expect(error).toMatchObject({ outcomeUnknown: false, writerFenced: { current: 7, held: 6, read: null, admission: 4, currentAdmission: 5 } });
     expect(calls).toHaveLength(1);
   });
 

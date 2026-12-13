@@ -17,9 +17,11 @@ const body = (ready: boolean, status: 'serving' | 'loading' | 'draining') => ({
 
 describe('readiness (GET /readyz, 0.14)', () => {
   it('returns a serving server camelized', async () => {
-    const { fetch, calls } = stubFetch({ status: 200, body: body(true, 'serving') });
+    const counts = { current: 1, missing: 2, lagging: 3, incompatible: 0, unbuildable: 0, unsupported: 1 };
+    const { fetch, calls } = stubFetch({ status: 200, body: { ...body(true, 'serving'), index_counts: counts } });
     const r = await new Omnigraph({ baseUrl: 'http://x', fetch }).readiness();
     expect(calls[0]?.url).toBe('http://x/readyz');
+    expect(r.indexCounts).toEqual(counts);
     expect(r).toMatchObject({ ready: true, status: 'serving', servedGraphCount: 1, readyGraphCount: 1, loadingGraphCount: 0, blockedGraphCount: 0 });
   });
 

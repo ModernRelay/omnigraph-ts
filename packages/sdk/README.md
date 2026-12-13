@@ -1,6 +1,6 @@
 # @modernrelay/omnigraph
 
-TypeScript client generated from and tested against **Omnigraph 0.17.1** (HTTP contract 0.14), with typed errors, exact write receipts,
+TypeScript client generated from and tested against **Omnigraph 0.18.1** (HTTP contract 0.14), with typed errors, exact write receipts,
 streaming exports, and cluster deployment APIs. Requires Node.js 22 or newer.
 
 ```sh
@@ -57,7 +57,7 @@ if (changed.commit) {
 }
 ```
 
-A successful mutation, load, or publishing merge returns its exact commit
+A publishing mutation, load, or merge returns its exact commit
 receipt. A data mutation with `commit: null` is a successful no-op. Branch
 create/delete return their effect without a commit; an already-up-to-date
 merge also publishes no commit. GQ branch statements name their own branches
@@ -89,11 +89,38 @@ into separate commits. `loadNdjson({ branch, mode, ndjson })` accepts the same
 node/edge envelopes as a raw NDJSON body. Read the live schema before constructing
 envelopes; explicit entity identity is top-level `id`.
 
+Both load methods **write data**. They reject `check` before dispatch because
+older servers on the same HTTP contract can ignore that field and commit the
+batch. A matching contract header alone cannot guarantee a dry run.
+
+By default, a bad record fails the load. With `loadNdjson`, you can skip
+record-level errors on append or merge and bound the number of rejections.
+
+```ts
+const report = await og.loadNdjson({
+  branch: 'main',
+  mode: 'merge',
+  ndjson: batch,
+  onError: 'skip',
+  maxRejected: 5,
+});
+console.log(report.status, report.commit?.graphCommitId, report.rejectedCount);
+for (const record of report.rejected ?? []) console.log(record.line, record.reason);
+```
+
+Accepted records publish together. Exceeding the rejection limit or a
+batch-level failure such as a duplicate key refuses the batch. A
+`nothing_published` result has no data commit. After publication, inspect
+`indexesNotCurrent` for indexes that need work. An `indexCheckError` means
+the post-load check failed and the load succeeded.
+
 ## Read resources and stream data
 
 ```ts
 await og.schema.get();
 await og.snapshot({ branch: 'main' });
+const { indexes } = await og.indexStatus({ branch: 'main' });
+for (const index of indexes) console.log(index.typeKey, index.property, index.state, index.remedy);
 const { commits, headCommitId, nextPageToken } = await og.commits.list({ branch: 'main', limit: 100 });
 await og.commits.retrieve(commitId);
 await og.queries.list();
@@ -106,7 +133,7 @@ for await (const record of og.export({ branch: 'main', typeNames: ['Person'] }))
 
 `og.branches.listDetailed()` returns `{ branches, details }`: branch identity,
 its `head` commit when available, the branch and commit it started `from`, and
-`createdAt`/`updatedAt` (Unix epoch microseconds). In 0.17.1, listings can include
+`createdAt`/`updatedAt` (Unix epoch microseconds). Listings can include
 branches that are not ready or are retiring. `head` and `updatedAt` may be absent
 or null; `retirementPending` signals retirement in progress. Do not assume that
 a listed branch can already be queried or that every detail has a commit.
@@ -209,13 +236,13 @@ does not prove the run never happened. Every reply must be a receipt for the
 id; anything else is an `ApiContractError`. `wait` only calls the lookup and
 rejects on its first failure, and retrying a lookup is always safe, a 500
 `outcome_unknown` included (a lookup can settle a publication in doubt).
-`cancel` is best effort: it stops an `accepted` or `running` run at its next
-safe boundary, the run may still end `succeeded` (with a late-cancellation
-`reason`, or with none when the cancel lands as the run finishes on server
-0.16.0), and a `publishing` run is returned unchanged. Only `cancelled` means
-it stopped. A `succeeded` run can
+`cancel` asks an `accepted` or `running` operation to stop at its next safe
+boundary. The record keeps the first accepted request as
+`cancellationRequest` with `by` and `at`, even if the run succeeds.
+During `publishing` the server records the request without signalling the run.
+Only `cancelled` means it stopped. A `succeeded` run can
 still have `deferred` or `failed` datasets, and an `optimized` one can carry
-`reason: 'index_failed'`. The record type follows the 0.16 server; the spec
+`reason: 'index_failed'`. The record type follows the 0.18 server. The spec
 leaves it open, so read unknown fields from the object.
 
 ## Errors and cancellation
@@ -268,7 +295,7 @@ Cedar policy. `og.graphs.list()` returns the full catalog and requires
 does not imply write permission.
 
 `og.graphs.discover()` requests names and IDs without storage or runtime
-metadata. On 0.17.1, an admitted identity can discover every registered graph
+metadata. Since 0.17.1, an admitted identity can discover every registered graph
 even without access to its data. Discovery does not grant read or write access,
 and it is not a replacement for the catalog permission required by static-token
 listing. This differs from 0.17.0, which limited discovery to granted graphs;
@@ -278,18 +305,29 @@ actor may do.
 Schema changes use cluster deployments; `schema.apply()` and the old HTTP
 compatibility routes are unavailable.
 Existing data migration depends on its storage format; follow the authoritative
-[upgrade guide](https://github.com/ModernRelay/omnigraph/blob/v0.17.1/docs/user/operations/upgrade.md).
+[upgrade guide](https://github.com/ModernRelay/omnigraph/blob/v0.18.1/docs/user/operations/upgrade.md).
 The SDK does not convert stored graphs or legacy credentials.
 
 `SERVER_VERSION` identifies the pinned server release and `HTTP_API_CONTRACT`
-the header contract its spec requires; the two are separate numbers. Package
-major/minor tracks the server release; patch releases are independent. Each client has
+the header contract its spec requires. The SDK package version matches the
+pinned release, including its patch number. Each client has
 isolated configuration and supports a custom `fetch` for testing or tracing.
+
+## Upgrading from 0.17
+
+Use a 0.18 server for `indexStatus`, readiness index counts and the new
+load reports. The `Ingest` and `GraphBatchLoad` types now alias `LoadReport`.
+Handle an absent or null `uri`. Branch details include `writerEpoch` and
+`held`, and `writerFenced` can include `admission` and `currentAdmission`.
+
+When a branch operation needs a snapshot released by cleanup, select a
+retained snapshot after `GoneError` (410 `snapshot_released`). The old
+`branch_start_refusal` reason `not_retained` is gone. For `ConflictError`
+(409 `staged_object_expired`), inspect the disposition before retrying.
 
 ## Upgrading from 0.16
 
-The HTTP contract remains `0.14`; the generated types and live test target are
-now 0.17.1. Handle absent or null branch `head` and `updatedAt` values and inspect
+The HTTP contract remains `0.14`. Handle absent or null branch `head` and `updatedAt` values and inspect
 `retirementPending` before using branch details. The new `branch_exists`,
 `branch_deleted`, and `branch_not_ready` codes are `ConflictError` responses;
 inspect their disposition before deciding whether a request may have had effects.
@@ -311,7 +349,7 @@ See [CHANGELOG.md](../../CHANGELOG.md).
 
 Upgrade server and client together. The 0.13 clients and servers speak a
 different HTTP contract; this release requires `0.14` and is tested against
-the stable 0.17.1 server.
+the stable 0.18.1 server.
 
 - `commits.list()` now returns `{ commits, headCommitId?, nextPageToken? }`,
   preserving the server's page metadata. Use `listing: 'history'` (default),

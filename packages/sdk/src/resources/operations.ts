@@ -132,14 +132,11 @@ export class OperationsResource {
   }
 
   /**
-   * Ask an operation to stop at its next safe boundary. Cancellation is best
-   * effort: a terminal, unknown or `publishing` operation is returned
-   * unchanged and no cancellation is requested for it. An `accepted` or
-   * `running` one is asked to stop; it ends `cancelled`, or `succeeded`,
-   * usually with a `reason` saying the cancellation arrived late.
-   * omnigraph-server 0.16.0 gives no reason when the cancel lands as the run
-   * finishes, so read the terminal record (`wait`) to know whether it was
-   * cancelled.
+   * Ask an operation to stop at its next safe boundary. The first accepted
+   * request stays in `cancellationRequest` even if the run succeeds. During
+   * `publishing` the server records the request without signalling the run.
+   * Terminal and unknown operations are unchanged. Only a terminal state of
+   * `cancelled` confirms that the operation stopped.
    */
   async cancel(
     operationId: string,
