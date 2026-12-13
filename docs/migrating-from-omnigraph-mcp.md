@@ -5,8 +5,8 @@ installable.** Its [source and README](https://github.com/ModernRelay/omnigraph-
 remain at the release tag. The [TypeScript SDK](../packages/sdk/README.md)
 continues to be maintained.
 
-These instructions target **native OmniGraph 0.17.1**. See its
-[tagged MCP guide](https://github.com/ModernRelay/omnigraph/blob/v0.17.1/docs/user/operations/mcp.md)
+These instructions target **native Omnigraph 0.18.1**. See its
+[tagged MCP guide](https://github.com/ModernRelay/omnigraph/blob/v0.18.1/docs/user/operations/mcp.md)
 for complete configuration, tool schemas and limits. Refresh cached tool schemas
 after reconnecting.
 
@@ -24,7 +24,7 @@ operator-configured OIDC resource identity trust. Use that resource URL with the
 
 `/mcp` requires a credential source. Graph policies authorize each operation.
 Direct HTTP MCP lists all tools. Remove `--mcp-allow-adhoc` and
-`--mcp-allow-writes` before starting a 0.17.1 server.
+`--mcp-allow-writes` before starting a 0.18.1 server.
 
 ## Stdio hosts
 
@@ -44,7 +44,7 @@ target. For a target named `staging` and a graph named `alpha`, configure the ho
 
 The bridge uses the target's credentials, binds one graph and connects to its
 existing `/mcp`. **The bridge defaults to read-only.** Add `"--write"` to `args` for write tools, subject to server policy.
-See the [bridge guide](https://github.com/ModernRelay/omnigraph/blob/v0.17.1/docs/user/operations/mcp.md#connect-a-stdio-agent).
+See the [bridge guide](https://github.com/ModernRelay/omnigraph/blob/v0.18.1/docs/user/operations/mcp.md#connect-a-stdio-agent).
 
 ## Calls, resources and results
 

@@ -19,18 +19,23 @@ import type {
   ErrorCode,
   ExportRequest,
   GraphBatchDeclarationOutput,
-  GraphBatchLoadOutput,
   GraphInfo as GraphInfoOutput,
   GraphListOutput,
   HealthOutput,
   ReadinessOutput,
   BranchOutcomeOutput,
   SystemColumnsOutput,
-  IngestOutput,
+  IndexStateCountsOutput,
+  IndexStatusData,
+  IndexStatusOutput,
+  IndexStatusReportOutput,
   IngestRequest,
   InvokeStoredQueryRequest,
   InvokeStoredQueryOutput,
-  LoadMode,
+  LoadNdjsonData,
+  LoadReportOutput,
+  LoadTimingsOutput,
+  RejectedRecordOutput,
   PublishedDatasetVersionConflictOutput,
   MergeConflictKind,
   MergeConflictOutput,
@@ -100,9 +105,15 @@ export type Readiness = Camelize<ReadinessOutput>;
 export type BranchOutcome = Camelize<BranchOutcomeOutput>;
 // The graph's identity column spellings from Schema.systemColumns.
 export type SystemColumns = Camelize<SystemColumnsOutput>;
-export type Ingest = Camelize<IngestOutput>;
-// Strict graph-level NDJSON batch load (POST /load/ndjson).
-export type GraphBatchLoad = Camelize<GraphBatchLoadOutput>;
+export type IndexStateCounts = Camelize<IndexStateCountsOutput>;
+export type IndexStatus = Camelize<IndexStatusOutput>;
+export type IndexStatusReport = Camelize<IndexStatusReportOutput>;
+export type LoadReport = Camelize<LoadReportOutput>;
+export type LoadTimings = Camelize<LoadTimingsOutput>;
+export type RejectedRecord = Camelize<RejectedRecordOutput>;
+// Keep both existing result names for callers of load and loadNdjson.
+export type Ingest = LoadReport;
+export type GraphBatchLoad = LoadReport;
 export type GraphBatchDeclaration = Camelize<GraphBatchDeclarationOutput>;
 export type Read = Camelize<ReadOutput>;
 /**
@@ -177,26 +188,23 @@ export type BranchCreateInput = Camelize<BranchCreateRequest>;
 export type BranchMergeInput = Camelize<BranchMergeRequest>;
 export type MutationInput = Camelize<ChangeRequest>;
 export type ExportInput = Camelize<ExportRequest>;
-export type IngestInput = Camelize<IngestRequest>;
+export type IndexStatusInput = Camelize<NonNullable<IndexStatusData['query']>>;
+// Earlier servers on HTTP contract 0.14 ignore check and perform a write.
+// Exclude even a check passed through a variable, not just object literals.
+type WriteLoad<T> = Omit<Camelize<T>, 'check'> & { check?: never };
+export type IngestInput = WriteLoad<IngestRequest>;
 /**
- * Input for `loadNdjson` (`POST /load/ndjson`). The body is raw NDJSON —
- * the routing knobs travel as query parameters, so this is a hand-written
- * shape rather than a camelized wire DTO.
+ * Input for `loadNdjson` (`POST /load/ndjson`). The body is raw NDJSON.
+ * The other options travel as query parameters.
  */
-export interface LoadNdjsonInput {
+export type LoadNdjsonInput = WriteLoad<NonNullable<LoadNdjsonData['query']>> & {
   /**
    * Strict graph-level NDJSON: each nonblank line is exactly one node
    * envelope `{"type":"<Node>","data":{...}}` or edge envelope
    * `{"edge":"<Edge>","from":"<src-id>","to":"<dst-id>","data":{...}}`.
    */
-  ndjson: string;
-  /** Target branch. Defaults to `main`. Without `from`, it must exist. */
-  branch?: string;
-  /** Parent branch used to create a missing target branch. */
-  from?: string;
-  /** How existing rows are handled. Defaults to `merge`. */
-  mode?: LoadMode;
-}
+  ndjson: LoadNdjsonData['body'];
+};
 export type QueryInput = Camelize<QueryRequest>;
 export type InvokeQueryInput = Camelize<InvokeStoredQueryRequest>;
 
@@ -211,7 +219,10 @@ export {
   DispositionAction,
   DispositionEffects,
   BranchMergeOutcome,
+  IndexState,
   LoadMode,
+  LoadOnError,
+  LoadStatus,
   LoadEmbeddingGeneration,
   GraphAvailabilityAction,
   MergeConflictKind,
@@ -253,7 +264,7 @@ export type DeploymentStatus = Camelize<
 >;
 
 // Recorded operations (omnigraph-server 0.16+). The spec leaves the record an
-// open object; these types describe the record the 0.16 server writes. Fields
+// open object; these types describe the record the 0.18 server writes. Fields
 // may be added; read unknown ones from the raw object.
 
 /** `accepted` → `running` → `publishing` → one terminal state. */
@@ -274,7 +285,7 @@ export type OperationState =
 
 /** What an optimize run was asked to do; the request digest covers it. */
 export interface OperationRequest {
-  /** 0.16 records one kind. */
+  /** The server records one kind. */
   kind: 'optimize';
   datasets?: string[];
   maxGateHoldMs?: number;
@@ -338,6 +349,8 @@ export interface Operation {
   timings?: { queuedMs?: number; gateHoldMs?: number; computeMs?: number };
   /** Why a terminal operation ended as it did, or where a resolution stopped. */
   reason?: string;
+  /** First accepted cancellation, retained even when the operation succeeds. */
+  cancellationRequest?: { by: string; at: string };
 }
 
 /** The answer of every operation route: the record, or `lookup: 'unknown'`. */

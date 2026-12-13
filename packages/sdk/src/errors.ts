@@ -103,7 +103,7 @@ export class WriterFencedError extends ConflictError {
   }
 }
 
-/** Retained change history is unavailable; recover through a baseline. */
+/** A change feed has a gap or a required historical snapshot was released. */
 export class GoneError extends OmnigraphError {
   get changeFeedGap() {
     return (this.body as ErrorOutput | undefined)?.changeFeedGap ?? undefined;
@@ -174,10 +174,12 @@ const codeToClass: Record<
   recovery_required: ServiceUnavailableError,
   external_blob_source: FailedDependencyError,
   change_feed_gap: GoneError,
+  snapshot_released: GoneError,
   request_timeout: RequestTimeoutError,
   branch_start_refusal: ConflictError,
   unattached_cannot_publish: ConflictError,
   writer_fenced: WriterFencedError,
+  staged_object_expired: ConflictError,
   branch_exists: ConflictError,
   branch_deleted: ConflictError,
   branch_not_ready: ConflictError,

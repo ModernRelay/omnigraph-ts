@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import Omnigraph, { RankOrder, SearchFunction } from '../src';
+import Omnigraph, { IndexState, LoadOnError, LoadStatus, RankOrder, SearchFunction } from '../src';
 import { stubFetch, withContract } from './helpers';
 
 describe('top-level client operations', () => {
@@ -38,6 +38,38 @@ describe('top-level client operations', () => {
     expect(calls[0]?.url).toBe('http://x/graphs/g/snapshot');
   });
 
+  it('indexStatus reads the selected branch with the expected actor', async () => {
+    const { fetch, calls } = stubFetch({
+      body: {
+        graph_branch: 'review/one',
+        graph_manifest_version: 3,
+        indexes: [{ type_key: 'node:Person', property: 'name', kind: 'btree', state: 'lagging', entities_unindexed: 2 }],
+      },
+    });
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    const report = await og.indexStatus({ branch: 'review/one' }, { ifActor: 'editor' });
+    expect(calls[0]).toMatchObject({
+      method: 'GET', url: 'http://x/graphs/g/index-status?branch=review%2Fone',
+      headers: { 'omnigraph-if-actor': 'editor' },
+    });
+    expect(report.graphManifestVersion).toBe(3);
+    expect(report.indexes[0]).toMatchObject({ typeKey: 'node:Person', state: IndexState.LAGGING, entitiesUnindexed: 2 });
+  });
+
+  it('refuses load checks before dispatch even when called from untyped JavaScript', async () => {
+    const { fetch, calls } = stubFetch([]);
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    const error = { name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false };
+    const batch = { data: '{}\n', ndjson: '{}\n', check: true };
+    // @ts-expect-error Older servers ignore check and would write this batch.
+    await expect(og.load(batch)).rejects.toMatchObject(error);
+    // @ts-expect-error The raw NDJSON route has the same risk.
+    await expect(og.loadNdjson(batch)).rejects.toMatchObject(error);
+    const options = { check: true, ifActor: 'editor' };
+    await expect(og.load({ data: '{}\n' }, options)).rejects.toMatchObject(error);
+    expect(calls).toHaveLength(0);
+  });
+
   it('load sends POST /load and tolerates a null base_branch', async () => {
     const { fetch, calls } = stubFetch({
       body: {
@@ -49,6 +81,9 @@ describe('top-level client operations', () => {
         nodes: [{ name: 'Person', entities_loaded: 1 }],
         edges: [],
         total_entities: 1,
+        status: 'published',
+        timings: { parse_ms: 2, validate_ms: 3, commit_ms: 4, total_ms: 9 },
+        indexes_not_current: [{ type_key: 'node:Person', property: 'name', kind: 'btree', state: 'missing' }],
         commit: { graph_commit_id: 'c1', graph_manifest_version: 4, created_at: 1714000000000000 },
         uri: 's3://x',
       },
@@ -64,6 +99,9 @@ describe('top-level client operations', () => {
     expect(r.baseBranch).toBeNull();
     expect(r.branchCreated).toBe(false);
     expect(r.totalEntities).toBe(1);
+    expect(r.status).toBe(LoadStatus.PUBLISHED);
+    expect(r.timings?.commitMs).toBe(4);
+    expect(r.indexesNotCurrent?.[0]?.state).toBe(IndexState.MISSING);
     expect(r.nodes[0]?.entitiesLoaded).toBe(1);
     expect(r.commit?.graphCommitId).toBe('c1');
   });
@@ -71,7 +109,8 @@ describe('top-level client operations', () => {
   it('loadNdjson sends the raw NDJSON body with the x-ndjson content type', async () => {
     const ndjson =
       '{"type":"Person","data":{"name":"A"}}\n' +
-      '{"edge":"Knows","from":"a","to":"b","data":{}}\n';
+      '{"edge":"Knows","from":"a","to":"b","data":{}}\n' +
+      '{"type":"Unknown","data":{}}\n';
     const { fetch, calls } = stubFetch({
       body: {
         actor_id: null,
@@ -82,13 +121,16 @@ describe('top-level client operations', () => {
         nodes: [{ name: 'Person', entities_loaded: 1 }],
         edges: [{ name: 'Knows', entities_loaded: 1 }],
         total_entities: 2,
+        status: 'published',
+        rejected_count: 1,
+        rejected: [{ line: 3, reason: 'unknown type' }],
         commit: { graph_commit_id: 'c2', graph_manifest_version: 5, created_at: 1714000000000001 },
       },
     });
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch: withContract(fetch) });
-    const r = await og.loadNdjson({ ndjson, branch: 'main', mode: 'merge' });
+    const r = await og.loadNdjson({ ndjson, branch: 'main', mode: 'merge', onError: LoadOnError.SKIP, maxRejected: 1 });
     expect(calls[0]?.method).toBe('POST');
-    expect(calls[0]?.url).toBe('http://x/graphs/g/load/ndjson?branch=main&mode=merge');
+    expect(calls[0]?.url).toBe('http://x/graphs/g/load/ndjson?branch=main&mode=merge&on_error=skip&max_rejected=1');
     // The body must pass through verbatim — no JSON re-encoding, no
     // camel-to-snake rewriting of the user-schema `data` keys.
     expect(calls[0]?.body).toBe(ndjson);
@@ -97,6 +139,8 @@ describe('top-level client operations', () => {
     expect(r.nodes[0]?.name).toBe('Person');
     expect(r.edges[0]?.entitiesLoaded).toBe(1);
     expect(r.totalEntities).toBe(2);
+    expect(r.rejectedCount).toBe(1);
+    expect(r.rejected?.[0]?.line).toBe(3);
     expect(r.commit?.graphCommitId).toBe('c2');
   });
 

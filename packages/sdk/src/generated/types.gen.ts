@@ -213,6 +213,10 @@ export type BranchDetailOutput = {
    */
   from_commit_id?: string | null;
   head?: null | CommitOutput;
+  /**
+   * Whether the answering process holds that epoch under its current admission.
+   */
+  held: boolean;
   name: string;
   /**
    * `true` when the branch's tree carries a tombstone: a delete crashed
@@ -227,6 +231,10 @@ export type BranchDetailOutput = {
    * Absent with `head`.
    */
   updated_at?: number | null;
+  /**
+   * The current writer epoch on this branch incarnation, zero before its first claim.
+   */
+  writer_epoch: number;
 };
 
 export type BranchListOutput = {
@@ -347,17 +355,12 @@ export type BranchStartRefusalOutput = {
   branch?: string | null;
   graph_commit_id: string;
   reason: BranchStartRefusalReason;
-  /**
-   * For `not_retained`, the graph type whose stored version cleanup reclaimed.
-   */
-  type_name?: string | null;
 };
 
 /**
  * Why a branch could not start at the graph commit `from_commit` named.
  */
 export const BranchStartRefusalReason = {
-  NOT_RETAINED: "not_retained",
   SCHEMA_CHANGED: "schema_changed",
   EARLIER_STORAGE_FORMAT: "earlier_storage_format",
   BRANCH_DELETED: "branch_deleted",
@@ -578,6 +581,22 @@ export type ChangeOutput = {
   branch: string;
   commit: null | CommitOutput;
   executed?: null | LoadExecutedOutput;
+  /**
+   * Why the index check after the load failed. Present only then, and then
+   * `indexes_not_current` is absent: a failed check is not "no index to
+   * build". The load itself succeeded.
+   */
+  index_check_error?: string | null;
+  /**
+   * The declared indexes of the touched types whose state asks for action
+   * (`missing`, `lagging`, `incompatible` or `unbuildable`; not `current`,
+   * not the standing `unsupported`), read after the load published. A load
+   * builds no index, so a loaded type lists its indexes as `missing` until
+   * `index build` (or a served `optimize`) builds them; answers are
+   * unchanged. An empty list means every index is in order. Absent when the
+   * check did not succeed: see `index_check_error`.
+   */
+  indexes_not_current?: Array<IndexStatusOutput> | null;
   outcome?: null | BranchOutcomeOutput;
   /**
    * The declared mutation's name, or a branch statement's two keywords
@@ -847,13 +866,15 @@ export type EntityKind = (typeof EntityKind)[keyof typeof EntityKind];
  * - `recovery_required` (503): An overlapping durable recovery intent must be resolved first; see `recovery_required`.
  * - `external_blob_source` (424): An admitted external Blob source could not be probed or read; see `external_blob_source`.
  * - `change_feed_gap` (410): Retained history can no longer reconstruct a change continuation; see `change_feed_gap`. Resume from a new baseline.
+ * - `snapshot_released` (410): A completed cleanup release excludes the requested graph snapshot. Select a retained commit or branch head.
  * - `not_found` (404): The graph, branch, commit, query, entity or route the request names does not exist, or the caller may not learn that it does.
  * - `method_not_allowed` (405): The request path is served, but not with the request's method.
  * - `request_timeout` (408): The request body did not arrive before its deadline; nothing was admitted.
  * - `conflict` (409): The request conflicts with the graph's current state: a concurrent change, an existing id, a merge conflict, an index that must be built first, or a commit that cannot be diffed. The details say which.
- * - `branch_start_refusal` (409, 410): `branch create` could not start the branch at the commit `from_commit` named, and nothing was created; see `branch_start_refusal`, whose `not_retained` reason answers 410.
+ * - `branch_start_refusal` (409): `branch create` could not start the branch at the commit `from_commit` named, and nothing was created; see `branch_start_refusal` for the reason.
  * - `unattached_cannot_publish` (409): The commit is an unattached snapshot, a kind that never publishes. Distinct from `conflict`, the authority-moved refusal of a publishable proposal.
  * - `writer_fenced` (409): The branch's writer epoch refused the write: another process claimed the branch, or the serving process holds no claim on it; see `writer_fenced`. Nothing was written.
+ * - `staged_object_expired` (409): A staged file the write added was collected, or is old enough that a `cleanup` may collect it, before the write could publish; see `cleanup`'s seven-day rule. The write was refused and nothing was published, so sending it again stages fresh files and can succeed.
  * - `branch_exists` (409): `branch create` names a branch that exists: a live branch has the name, or one above or below it in the `/` hierarchy. Nothing was created.
  * - `branch_deleted` (409): The branch was deleted: a read or write of a branch whose delete has begun, or a `branch create` whose source was deleted under it. Nothing was written.
  * - `branch_not_ready` (409): The branch is not ready: its create wrote the branch and no tree, so reads and writes refuse until `branch delete` removes it and a new `branch create` starts it again. Nothing was written.
@@ -880,6 +901,7 @@ export const ErrorCode = {
   RECOVERY_REQUIRED: "recovery_required",
   EXTERNAL_BLOB_SOURCE: "external_blob_source",
   CHANGE_FEED_GAP: "change_feed_gap",
+  SNAPSHOT_RELEASED: "snapshot_released",
   NOT_FOUND: "not_found",
   METHOD_NOT_ALLOWED: "method_not_allowed",
   REQUEST_TIMEOUT: "request_timeout",
@@ -887,6 +909,7 @@ export const ErrorCode = {
   BRANCH_START_REFUSAL: "branch_start_refusal",
   UNATTACHED_CANNOT_PUBLISH: "unattached_cannot_publish",
   WRITER_FENCED: "writer_fenced",
+  STAGED_OBJECT_EXPIRED: "staged_object_expired",
   BRANCH_EXISTS: "branch_exists",
   BRANCH_DELETED: "branch_deleted",
   BRANCH_NOT_READY: "branch_not_ready",
@@ -916,13 +939,15 @@ export const ErrorCode = {
  * - `recovery_required` (503): An overlapping durable recovery intent must be resolved first; see `recovery_required`.
  * - `external_blob_source` (424): An admitted external Blob source could not be probed or read; see `external_blob_source`.
  * - `change_feed_gap` (410): Retained history can no longer reconstruct a change continuation; see `change_feed_gap`. Resume from a new baseline.
+ * - `snapshot_released` (410): A completed cleanup release excludes the requested graph snapshot. Select a retained commit or branch head.
  * - `not_found` (404): The graph, branch, commit, query, entity or route the request names does not exist, or the caller may not learn that it does.
  * - `method_not_allowed` (405): The request path is served, but not with the request's method.
  * - `request_timeout` (408): The request body did not arrive before its deadline; nothing was admitted.
  * - `conflict` (409): The request conflicts with the graph's current state: a concurrent change, an existing id, a merge conflict, an index that must be built first, or a commit that cannot be diffed. The details say which.
- * - `branch_start_refusal` (409, 410): `branch create` could not start the branch at the commit `from_commit` named, and nothing was created; see `branch_start_refusal`, whose `not_retained` reason answers 410.
+ * - `branch_start_refusal` (409): `branch create` could not start the branch at the commit `from_commit` named, and nothing was created; see `branch_start_refusal` for the reason.
  * - `unattached_cannot_publish` (409): The commit is an unattached snapshot, a kind that never publishes. Distinct from `conflict`, the authority-moved refusal of a publishable proposal.
  * - `writer_fenced` (409): The branch's writer epoch refused the write: another process claimed the branch, or the serving process holds no claim on it; see `writer_fenced`. Nothing was written.
+ * - `staged_object_expired` (409): A staged file the write added was collected, or is old enough that a `cleanup` may collect it, before the write could publish; see `cleanup`'s seven-day rule. The write was refused and nothing was published, so sending it again stages fresh files and can succeed.
  * - `branch_exists` (409): `branch create` names a branch that exists: a live branch has the name, or one above or below it in the `/` hierarchy. Nothing was created.
  * - `branch_deleted` (409): The branch was deleted: a read or write of a branch whose delete has begun, or a `branch create` whose source was deleted under it. Nothing was written.
  * - `branch_not_ready` (409): The branch is not ready: its create wrote the branch and no tree, so reads and writes refuse until `branch delete` removes it and a new `branch create` starts it again. Nothing was written.
@@ -1060,32 +1085,6 @@ export type GraphBatchDeclarationOutput = {
 };
 
 /**
- * Terminal result for the raw graph-level NDJSON load surface.
- */
-export type GraphBatchLoadOutput = {
-  actor_id?: string | null;
-  /**
-   * Base branch a fork was requested from, even when the target already
-   * existed. `null` when the request omitted `from`.
-   */
-  base_branch?: string | null;
-  branch: string;
-  branch_created: boolean;
-  commit?: null | CommitOutput;
-  /**
-   * Logical edge declarations touched by this batch, sorted by name.
-   */
-  edges: Array<GraphBatchDeclarationOutput>;
-  embedding_generation: null | LoadEmbeddingGeneration;
-  mode: LoadMode;
-  /**
-   * Logical node declarations touched by this batch, sorted by name.
-   */
-  nodes: Array<GraphBatchDeclarationOutput>;
-  total_entities: number;
-};
-
-/**
  * A graph's existence, without storage, schema, data, or serving metadata.
  */
 export type GraphDiscoveryEntry = {
@@ -1162,28 +1161,105 @@ export type HealthOutput = {
   version: string;
 };
 
-export type IngestOutput = {
-  actor_id?: string | null;
+/**
+ * The state of one declared index. `lagging` costs time (entities written
+ * since the build are read by a scan); `incompatible` refuses full-text
+ * searches until the index is rebuilt; `unsupported` is a declaration no
+ * index is built for.
+ */
+export const IndexState = {
+  CURRENT: "current",
+  MISSING: "missing",
+  LAGGING: "lagging",
+  INCOMPATIBLE: "incompatible",
+  UNBUILDABLE: "unbuildable",
+  UNSUPPORTED: "unsupported",
+} as const;
+
+/**
+ * The state of one declared index. `lagging` costs time (entities written
+ * since the build are read by a scan); `incompatible` refuses full-text
+ * searches until the index is rebuilt; `unsupported` is a declaration no
+ * index is built for.
+ */
+export type IndexState = (typeof IndexState)[keyof typeof IndexState];
+
+/**
+ * How many declared indexes are in each state, over the ready graphs' `main`
+ * (`GET /readyz`): counts only, with no graph, type or property name.
+ */
+export type IndexStateCountsOutput = {
+  current: number;
+  incompatible: number;
+  lagging: number;
+  missing: number;
+  unbuildable: number;
   /**
-   * Base branch a fork was requested from (the request's `from`), echoed
-   * even when the branch already existed. `null` when `from` was absent.
+   * A standing count of schema declarations Omnigraph builds nothing for;
+   * alert on the other four, not on this one.
    */
-  base_branch?: string | null;
-  branch: string;
-  branch_created: boolean;
-  commit?: null | CommitOutput;
+  unsupported: number;
+};
+
+/**
+ * One declared index of one type and what a read finds of it.
+ */
+export type IndexStatusOutput = {
   /**
-   * Logical edge declarations touched by this load, sorted by name.
+   * Entities the index covers; absent when coverage is unknown.
    */
-  edges: Array<GraphBatchDeclarationOutput>;
-  embedding_generation: null | LoadEmbeddingGeneration;
-  mode: LoadMode;
+  entities_indexed?: number | null;
   /**
-   * Logical node declarations touched by this load, sorted by name.
+   * Entities the index does not cover; absent when coverage is unknown.
    */
-  nodes: Array<GraphBatchDeclarationOutput>;
-  total_entities: number;
-  uri: string;
+  entities_unindexed?: number | null;
+  /**
+   * `btree`, `full_text` or `vector`.
+   */
+  kind: string;
+  /**
+   * The reason in words, with its remedy where there is one. For people,
+   * not for scripts.
+   */
+  message?: string | null;
+  /**
+   * The indexed property: a declared property (several, comma-joined, for a
+   * composite), or `@id`, `@src` or `@dst` for the identity and endpoint
+   * indexes every type has. Always these logical names, however the graph
+   * was created.
+   */
+  property: string;
+  /**
+   * A machine-readable cause of a state other than `current`; an open set
+   * of tokens (`not_built`, `uncovered_entities`, `coverage_unknown`,
+   * `multiple_segments`, `full_text_index_rebuild_required`,
+   * `no_trainable_vectors`, `composite_unsupported`, `type_unindexable`,
+   * `edge_index_unsupported`).
+   */
+  reason?: string | null;
+  /**
+   * What clears the state, as a closed token: `index_build`,
+   * `full_text_rebuild`, `load_vectors`, `schema_change` or `none` (no
+   * command repairs it yet). Absent for `current`. A key's full-text index
+   * reads `lagging` with `full_text_rebuild` after every later load, because
+   * an ordinary build never folds full-text: that is its steady state.
+   */
+  remedy?: string | null;
+  state: IndexState;
+  /**
+   * The type: `node:<Type>` or `edge:<Type>`.
+   */
+  type_key: string;
+};
+
+/**
+ * The status of every declared index of a branch, from one pinned snapshot
+ * (`GET /graphs/{graph_id}/index-status`, `omnigraph index status`).
+ */
+export type IndexStatusReportOutput = {
+  graph_branch: string;
+  graph_manifest_version: number;
+  indexes: Array<IndexStatusOutput>;
 };
 
 export type IngestRequest = {
@@ -1192,6 +1268,12 @@ export type IngestRequest = {
    * already exist — a missing branch is a 404, never an implicit fork.
    */
   branch?: string | null;
+  /**
+   * Run every validation and resolution the load would, write nothing, and
+   * report what it would load (`check: true` in the report, no commit).
+   * Defaults to `false`.
+   */
+  check?: boolean | null;
   /**
    * NDJSON payload: one record per line, each shaped
    * `{"type": "<TypeName>", "data": {...}}`.
@@ -1310,6 +1392,16 @@ export const LoadMode = {
 export type LoadMode = (typeof LoadMode)[keyof typeof LoadMode];
 
 /**
+ * What a faulty record does in a load.
+ */
+export const LoadOnError = { FAIL: "fail", SKIP: "skip" } as const;
+
+/**
+ * What a faulty record does in a load.
+ */
+export type LoadOnError = (typeof LoadOnError)[keyof typeof LoadOnError];
+
+/**
  * What one operator of an executed load plan did.
  */
 export type LoadOperatorExecutedOutput = {
@@ -1352,6 +1444,69 @@ export type LoadOperatorExecutedOutput = {
 };
 
 /**
+ * The one report every load door answers (the CLI's `--json`, `POST /load`,
+ * `POST /load/ndjson` and the MCP `load` tool), built from the engine's
+ * outcome by [`load_report`]: the counts per type, the commit, the index
+ * states, the records a `skip` load rejected and the stage timings.
+ */
+export type LoadReportOutput = {
+  actor_id?: string | null;
+  /**
+   * Base branch a fork was requested from (the request's `from`), echoed
+   * even when the branch already existed. `null` when `from` was absent.
+   */
+  base_branch?: string | null;
+  branch: string;
+  branch_created: boolean;
+  commit?: null | CommitOutput;
+  /**
+   * Logical edge declarations touched by this load, sorted by name.
+   */
+  edges: Array<GraphBatchDeclarationOutput>;
+  embedding_generation: null | LoadEmbeddingGeneration;
+  /**
+   * Why the index check after the load failed. Present only then, and then
+   * `indexes_not_current` is absent: a failed check is not "no index to
+   * build". The load itself succeeded.
+   */
+  index_check_error?: string | null;
+  /**
+   * The declared indexes of the touched types that are not current
+   * (`missing`, `lagging`, `incompatible` or `unbuildable`), read after the
+   * load published. A load builds no index, so a loaded type lists its
+   * indexes as `missing` until `index build` (or a served `optimize`)
+   * builds them; answers are unchanged. An empty list means every index is
+   * in order. Absent unless the load published, and when the check did not
+   * succeed: see `index_check_error`.
+   */
+  indexes_not_current?: Array<IndexStatusOutput> | null;
+  mode: LoadMode;
+  /**
+   * Logical node declarations touched by this load, sorted by name.
+   */
+  nodes: Array<GraphBatchDeclarationOutput>;
+  /**
+   * The rejected records, at most the first 1000, by source line.
+   */
+  rejected?: Array<RejectedRecordOutput>;
+  /**
+   * Records the load rejected (`on_error=skip`); always exact.
+   */
+  rejected_count?: number;
+  status: LoadStatus;
+  /**
+   * How long each stage of the load took.
+   */
+  timings?: LoadTimingsOutput;
+  total_entities: number;
+  /**
+   * The graph the load ran on, as the door was asked for it; absent where
+   * the route addresses the graph by its path.
+   */
+  uri?: string | null;
+};
+
+/**
  * What one slice of a `CsvSource` measured: a byte range of the capture
  * parsed whole by one partition.
  */
@@ -1387,6 +1542,39 @@ export type LoadSliceExecutedOutput = {
    * claimed.
    */
   start_ns: number;
+};
+
+/**
+ * How a load ended.
+ */
+export const LoadStatus = {
+  PUBLISHED: "published",
+  CHECKED: "checked",
+  NOTHING_PUBLISHED: "nothing_published",
+} as const;
+
+/**
+ * How a load ended.
+ */
+export type LoadStatus = (typeof LoadStatus)[keyof typeof LoadStatus];
+
+/**
+ * How long each stage of a load took, in milliseconds.
+ */
+export type LoadTimingsOutput = {
+  /**
+   * Staging the files and publishing the commit; `0` for a check.
+   */
+  commit_ms: number;
+  /**
+   * Reading and parsing the source into records.
+   */
+  parse_ms: number;
+  total_ms: number;
+  /**
+   * Typing the records and judging the whole set against the schema.
+   */
+  validate_ms: number;
 };
 
 /**
@@ -1713,6 +1901,7 @@ export type ReadinessOutput = {
    * Fixed for the life of the process: the server never reloads.
    */
   booted_serving_digest?: string | null;
+  index_counts?: null | IndexStateCountsOutput;
   /**
    * Registered graphs waiting for their initial startup admission.
    */
@@ -1749,6 +1938,17 @@ export type ReadinessOutput = {
 
 export type RecoveryRequiredOutput = {
   operation_id: string;
+};
+
+/**
+ * One record a `skip` load rejected: where it sat in the source and why.
+ */
+export type RejectedRecordOutput = {
+  /**
+   * The 1-based line of the source.
+   */
+  line: number;
+  reason: string;
 };
 
 /**
@@ -1813,7 +2013,7 @@ export type SettingsRequest = {
    */
   history_release_bytes?: number;
   /**
-   * the largest object a `load csv` statement reads, checked before any payload byte is fetched; a served load is additionally bounded by the server's workload admission
+   * the largest source one load reads: a `load csv` object, checked before any payload byte is fetched, and a JSONL source (a file, a request body or an inline `data` string), checked from its length before it is read or parsed, at every door; a served load is additionally bounded by the server's workload admission
    */
   load_source_max_bytes?: number;
   /**
@@ -1909,7 +2109,15 @@ export type TextEditOutput = {
  * epoch a refused claim read; `current` is the branch's epoch.
  */
 export type WriterFencedOutput = {
+  /**
+   * The refused handle's cluster admission, if it had one.
+   */
+  admission?: number | null;
   current: number;
+  /**
+   * The newer cluster admission proven by the branch's durable claim.
+   */
+  current_admission?: number | null;
   held?: number | null;
   read?: number | null;
 };
@@ -3044,7 +3252,7 @@ export type BranchCreateErrors = {
    */
   409: ErrorOutput;
   /**
-   * The commit `from_commit` names is no longer retained; see branch_start_refusal
+   * Cleanup released the commit named by `from_commit` (snapshot_released)
    */
   410: ErrorOutput;
   /**
@@ -3246,6 +3454,10 @@ export type BranchMergeErrors = {
    * Merge conflict, or a branch that was deleted (`branch_deleted`) or is not ready (`branch_not_ready`)
    */
   409: ErrorOutput;
+  /**
+   * A completed cleanup release excludes a historical snapshot needed by the branch operation (snapshot_released)
+   */
+  410: ErrorOutput;
   /**
    * actor_mismatch when Omnigraph-If-Actor names another actor than the credential resolves to
    */
@@ -4299,6 +4511,84 @@ export type ExportResponses = {
   200: unknown;
 };
 
+export type IndexStatusData = {
+  body?: never;
+  headers: {
+    /**
+     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     */
+    "Omnigraph-Http-Api": "0.14";
+    /**
+     * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
+     */
+    "Omnigraph-If-Actor"?: string;
+  };
+  path: {
+    /**
+     * Graph id to route the request to. The `og_` prefix is reserved for system graphs. `og_catalog` is the built-in, storage-free catalogue: it serves only POST /query and GET /schema with their ordinary response bodies. Its query refuses `branch` and `snapshot`; every other route under /graphs/og_catalog returns 405 `method_not_allowed` before effects.
+     */
+    graph_id: string;
+  };
+  query?: {
+    /**
+     * Branch whose indexes to report. Defaults to `main`.
+     */
+    branch?: string;
+  };
+  url: "/graphs/{graph_id}/index-status";
+};
+
+export type IndexStatusErrors = {
+  /**
+   * api_contract_mismatch when the required API contract header is missing, duplicated or unsupported
+   */
+  400: ErrorOutput;
+  /**
+   * Unauthorized; unauthorized when no bearer credential is presented or the server refuses it
+   */
+  401: ErrorOutput;
+  /**
+   * Forbidden
+   */
+  403: ErrorOutput;
+  /**
+   * Unknown branch; not_found when no graph `graph_id` is served or the caller may not see it, or when no route serves the path
+   */
+  404: ErrorOutput;
+  /**
+   * method_not_allowed when the path is served, but not with this method
+   */
+  405: ErrorOutput;
+  /**
+   * actor_mismatch when Omnigraph-If-Actor names another actor than the credential resolves to
+   */
+  412: ErrorOutput;
+  /**
+   * too_many_requests when server observer, ingress or operation admission capacity is exhausted; honor Retry-After
+   */
+  429: ErrorOutput;
+  /**
+   * Internal failure (code `internal`) before a successful response
+   */
+  500: ErrorOutput;
+  /**
+   * graph_unavailable for a known graph that is not served, or service_unavailable when server operation admission is closed; honor Retry-After, and reconcile any earlier write before retrying
+   */
+  503: ErrorOutput;
+};
+
+export type IndexStatusError = IndexStatusErrors[keyof IndexStatusErrors];
+
+export type IndexStatusResponses = {
+  /**
+   * State of every declared index of the branch
+   */
+  200: IndexStatusReportOutput;
+};
+
+export type IndexStatusResponse =
+  IndexStatusResponses[keyof IndexStatusResponses];
+
 export type LoadData = {
   body: IngestRequest;
   headers: {
@@ -4382,7 +4672,7 @@ export type LoadResponses = {
   /**
    * Load results
    */
-  200: IngestOutput;
+  200: LoadReportOutput;
 };
 
 export type LoadResponse = LoadResponses[keyof LoadResponses];
@@ -4421,6 +4711,25 @@ export type LoadNdjsonData = {
      * How existing entities are handled. Defaults to `merge`.
      */
     mode?: LoadMode;
+    /**
+     * Run every validation and resolution the load would, write nothing, and
+     * report what it would load. Defaults to `false`.
+     */
+    check?: boolean;
+    /**
+     * What a faulty record does: `fail` (the default) refuses the whole load,
+     * `skip` rejects record-level faults (an unparseable line, an unknown
+     * type, a value of the wrong type), loads the rest as one atomic commit,
+     * and lists the rejected records. A fault of the set as a whole (a
+     * duplicate key, an edge with no endpoint) is never skipped. `skip` is
+     * refused with `mode=overwrite`.
+     */
+    on_error?: LoadOnError;
+    /**
+     * With `on_error=skip`, the most records a load may reject before it
+     * refuses entirely and loads nothing. Defaults to 100.
+     */
+    max_rejected?: number;
   };
   url: "/graphs/{graph_id}/load/ndjson";
 };
@@ -4490,7 +4799,7 @@ export type LoadNdjsonResponses = {
   /**
    * One committed graph-batch result
    */
-  200: GraphBatchLoadOutput;
+  200: LoadReportOutput;
 };
 
 export type LoadNdjsonResponse = LoadNdjsonResponses[keyof LoadNdjsonResponses];
@@ -4546,6 +4855,10 @@ export type MutateErrors = {
    * Write-authority conflict; also `branch create` of a branch that exists (`branch_exists`), a conflicting `branch merge`, whose body carries `merge_conflicts`, and a branch that was deleted (`branch_deleted`) or is not ready (`branch_not_ready`)
    */
   409: ErrorOutput;
+  /**
+   * A completed cleanup release excludes a historical snapshot needed by the branch operation (snapshot_released)
+   */
+  410: ErrorOutput;
   /**
    * actor_mismatch when Omnigraph-If-Actor names another actor than the credential resolves to
    */
@@ -4869,7 +5182,7 @@ export type CancelOperationData = {
 
 export type CancelOperationErrors = {
   /**
-   * api_contract_mismatch when the required API contract header is missing, duplicated or unsupported
+   * The actor id is longer than 256 bytes (`[cancellation_actor_too_long]`); nothing changed; api_contract_mismatch when the required API contract header is missing, duplicated or unsupported
    */
   400: ErrorOutput;
   /**
@@ -4916,7 +5229,7 @@ export type CancelOperationResponses = {
    */
   200: OperationOutput;
   /**
-   * Cancellation requested; a `publishing` operation is unchanged
+   * The operation had not ended and its record holds the first accepted caller request as `cancellation_request`, which stays through every ending; the state keeps its usual meaning (`cancelled` means the run stopped). A cancel while the record shows `publishing` is recorded without signalling the live run
    */
   202: OperationOutput;
 };
@@ -5239,6 +5552,10 @@ export type QueryErrors = {
    * A full-text index requires explicit rebuilding (full_text_index_rebuild_required) or has no segment at the snapshot (full_text_index_required), neither cleared by retrying; or the branch was deleted (`branch_deleted`) or is not ready (`branch_not_ready`)
    */
   409: ErrorOutput;
+  /**
+   * A completed cleanup release excludes a historical snapshot needed by the branch operation (snapshot_released)
+   */
+  410: ErrorOutput;
   /**
    * actor_mismatch when Omnigraph-If-Actor names another actor than the credential resolves to
    */

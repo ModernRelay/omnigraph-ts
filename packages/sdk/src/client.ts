@@ -20,6 +20,8 @@ import type {
   ExportInput,
   GraphBatchLoad,
   Health,
+  IndexStatusInput,
+  IndexStatusReport,
   Readiness,
   Ingest,
   IngestInput,
@@ -239,8 +241,31 @@ export default class Omnigraph {
     return result;
   }
 
+  /** Read every declared index on a branch without building any index. */
+  indexStatus(
+    input: IndexStatusInput = {},
+    opts: CallOptions = {},
+  ): Promise<IndexStatusReport> {
+    return this.t.request('GET', '/index-status', {
+      query: { branch: input.branch },
+      signal: opts.signal,
+      ifActor: opts.ifActor,
+    });
+  }
+
+  // Reject untyped calls too. An earlier server that accepts the same HTTP
+  // contract can silently ignore check=true and commit the entire batch.
+  private requireWriteLoad(path: string, input: object, opts: CallOptions) {
+    if ('check' in input || 'check' in opts)
+      throw this.t.invalidRequest(
+        'POST',
+        path,
+        'The SDK cannot safely request a load check. Older servers may write the batch.',
+      );
+  }
+
   /**
-   * Bulk-load NDJSON into a branch. The canonical write-load endpoint.
+   * Bulk-load NDJSON into a branch. This is a write. Checks are refused.
    * `mode: 'merge'` upserts entities with stable keys, but is not a request
    * deduplication protocol. Reconcile an ambiguous response before retrying.
    *
@@ -248,9 +273,15 @@ export default class Omnigraph {
    * already exist — a missing branch is a {@link NotFoundError} (404), never an
    * implicit fork. Pass `from` to fork-if-missing.
    */
-  load(input: IngestInput, opts: CallOptions = {}): Promise<Ingest> {
+  async load(input: IngestInput, opts: CallOptions = {}): Promise<Ingest> {
+    this.requireWriteLoad('/load', input, opts);
     return this.t.request<Ingest>('POST', '/load', {
-      body: input,
+      body: {
+        branch: input.branch,
+        from: input.from,
+        mode: input.mode,
+        data: input.data,
+      },
       signal: opts.signal,
       ifActor: opts.ifActor,
     });
@@ -258,8 +289,9 @@ export default class Omnigraph {
 
   /**
    * Load one strict, bounded graph-level NDJSON batch (`POST /load/ndjson`,
-   * `Content-Type: application/x-ndjson`). One graph commit per request,
-   * acknowledged only after it is durably visible.
+   * `Content-Type: application/x-ndjson`). This is a write. Checks are refused.
+   * With `onError: 'skip'`, accepted records publish together. Inspect
+   * `status`, `rejectedCount` and `rejected` before using the result.
    *
    * Each nonblank line is exactly one node envelope
    * `{"type":"<Node>","data":{...}}` or edge envelope
@@ -271,12 +303,19 @@ export default class Omnigraph {
    * Reconcile an ambiguous response before retrying. **Branch creation is
    * opt-in**: without `from`, the target `branch` must already exist.
    */
-  loadNdjson(
+  async loadNdjson(
     input: LoadNdjsonInput,
     opts: CallOptions = {},
   ): Promise<GraphBatchLoad> {
+    this.requireWriteLoad('/load/ndjson', input, opts);
     return this.t.request<GraphBatchLoad>('POST', '/load/ndjson', {
-      query: { branch: input.branch, from: input.from, mode: input.mode },
+      query: {
+        branch: input.branch,
+        from: input.from,
+        mode: input.mode,
+        on_error: input.onError,
+        max_rejected: input.maxRejected?.toString(),
+      },
       rawBody: { content: input.ndjson, contentType: 'application/x-ndjson' },
       signal: opts.signal,
       ifActor: opts.ifActor,

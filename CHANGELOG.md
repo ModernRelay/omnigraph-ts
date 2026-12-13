@@ -1,11 +1,32 @@
 # Changelog
 
-`@modernrelay/omnigraph` follows the major.minor of the `omnigraph-server`
+`@modernrelay/omnigraph` follows the version of the `omnigraph-server`
 release it is generated from and tested against. Through 0.17.1, the SDK and
 `@modernrelay/omnigraph-mcp` shared one version. Earlier releases are described
 in their GitHub release notes.
 
-## Unreleased
+## 0.18.1
+
+Targets omnigraph-server 0.18.1. The HTTP contract remains `0.14`.
+
+### Added
+
+- `og.indexStatus({ branch })` reports each index's state and coverage.
+  `og.readiness()` can include aggregate `indexCounts`.
+- `loadNdjson` accepts `onError` and `maxRejected`. Both load methods return
+  a `LoadReport` with publication status, timings and index information.
+  `Ingest` and `GraphBatchLoad` remain aliases. Treat `uri` as optional.
+- Branch details include `writerEpoch` and `held`. Writer fencing errors can
+  include `admission` and `currentAdmission`.
+
+### Changed
+
+- Both load methods reject `check` before dispatch. Servers such as 0.17.1
+  accept the same HTTP contract and can silently write a check request.
+- A released snapshot raises `GoneError` with code `snapshot_released`.
+  An expired staged object raises `ConflictError` with code `staged_object_expired`.
+- Recorded operations retain the first accepted `cancellationRequest`
+  through completion, including requests during publication.
 
 ### Removed
 
