@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import Omnigraph, { IndexState, LoadOnError, LoadStatus, RankOrder, SearchFunction } from '../src';
 import { stubFetch, withContract } from './helpers';
 
@@ -68,6 +68,30 @@ describe('top-level client operations', () => {
     const options = { check: true, ifActor: 'editor' };
     await expect(og.load({ data: '{}\n' }, options)).rejects.toMatchObject(error);
     expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    ['branchh in the input', { branchh: 'review' }, {}],
+    ['branch in call options', {}, { branch: 'review' }],
+  ] as const)('both load methods reject %s before any fetch', async (_name, input, opts) => {
+    const fetch = vi.fn();
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    const error = { name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false };
+    const ndjson = '{"type":"Person","data":{"name":"A"}}\n';
+    const options = { ifActor: 'editor', ...opts };
+    await expect(og.load({ data: ndjson, ...input }, options)).rejects.toMatchObject(error);
+    await expect(og.loadNdjson({ ndjson, ...input }, options)).rejects.toMatchObject(error);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a branch passed as a mutation option before discovery', async () => {
+    const fetch = vi.fn();
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    const opts = { branch: 'review', ifGraphCommit: 'c1' };
+    await expect(og.mutate({ query: 'write' }, opts)).rejects.toMatchObject({
+      name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false,
+    });
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('load sends POST /load and tolerates a null base_branch', async () => {

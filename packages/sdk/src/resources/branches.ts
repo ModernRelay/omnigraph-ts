@@ -98,10 +98,13 @@ export class BranchesResource {
    * refuse with `branch_deleted`. Inspect the server's disposition; after an
    * uncertain outcome, inspect the branch before deciding whether to retry.
    */
-  create(
+  async create(
     input: BranchCreateInput,
     opts: CallOptions = {},
   ): Promise<BranchCreate> {
+    this.t.checkPostInput('/branches', input, {
+      name: true, from: true, fromCommit: true,
+    }, opts);
     return this.t.request<BranchCreate>('POST', '/branches', {
       body: input,
       signal: opts.signal,
@@ -124,6 +127,10 @@ export class BranchesResource {
     input: BranchMergeInput,
     opts: CallOptions = {},
   ): Promise<BranchMerge> {
+    this.t.checkPostInput('/branches/merge', input, {
+      source: true, target: true, asCommit: true, deleteBranch: true,
+      dryRun: true, settings: true,
+    }, opts);
     // The request is built from the fields the route defines, so the body
     // sent, the classification and the receipt check all see one request.
     const payload: BranchMergeInput = {

@@ -1,4 +1,4 @@
-import { describe, expect, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import Omnigraph, {
   ApiContractError,
   ConflictError,
@@ -342,13 +342,34 @@ describe('a merge is classified by the body it sends', () => {
   };
   class Inherited { source = 'topic'; get dryRun() { return true; } }
 
+  it('rejects a misspelled fork source before discovery', async () => {
+    const fetch = vi.fn();
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    const input = { name: 'topic', fromBranch: 'review' };
+    await expect(og.branches.create(input)).rejects.toMatchObject({
+      name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
-    // Codex's repro: case conversion used to send dry_run: false here.
-    ['a stray dry_run beside dryRun', { source: 'topic', dryRun: true, dry_run: false } as never, true],
-    ['an inherited dryRun getter', new Inherited() as never, true],
-    ['a stray dry_run alone', { source: 'topic', dry_run: true } as never, false],
+    ['dry_run alone', { source: 'topic', dry_run: true }, {}],
+    ['dry_run beside dryRun', { source: 'topic', dryRun: true, dry_run: false }, {}],
+    ['a misspelled target', { source: 'topic', targte: 'review' }, {}],
+    ['dryRun in call options', { source: 'topic' }, { dryRun: true }],
+  ] as const)('rejects %s before any fetch', async (_name, input, opts) => {
+    const fetch = vi.fn();
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    await expect(og.branches.merge(input, opts as never)).rejects.toMatchObject({
+      name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an inherited dryRun getter', new Inherited(), true],
     ['no dryRun', { source: 'topic' }, false],
-  ])('%s: the lost-answer flag agrees with the wire body', async (_name, input, dryRun) => {
+  ] as const)('%s: the lost-answer flag agrees with the wire body', async (_name, input, dryRun) => {
     const { og, bodies } = lostAnswer();
     const error = await og.branches.merge(input).catch((e: unknown) => e);
     const sent = bodies[0] as Record<string, unknown>;

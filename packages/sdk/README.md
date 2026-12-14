@@ -43,6 +43,15 @@ Public fields use camelCase. User data stays unchanged: query parameters,
 result row keys, entity properties, and captured deployment content retain
 exact spelling.
 
+Put branch and preview fields in the input, separate from call options.
+For example, `await og.branches.merge({ source: 'topic', dryRun: true })`
+previews a merge. Omitting `dryRun` requests a real merge. The SDK rejects
+`dry_run`, a second argument containing `dryRun`, and other unknown top-level
+keys before any network request. This check covers `branches.merge`,
+`branches.create`, `load`, `loadNdjson`, `mutate` and `queries.invoke`.
+The server checks the names inside stored query `params` against the registered
+declaration. Older servers may ignore undeclared names.
+
 ## Write and verify
 
 ```ts

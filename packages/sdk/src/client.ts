@@ -217,6 +217,9 @@ export default class Omnigraph {
     input: MutationInput,
     opts: ConditionalCallOptions = {},
   ): Promise<Change> {
+    this.t.checkPostInput('/mutate', input, {
+      query: true, name: true, params: true, branch: true, settings: true,
+    }, opts, true);
     if (opts.ifGraphCommit !== undefined) {
       return this.t.request<Change>('POST', '/mutate/if-graph-commit', {
         body: input,
@@ -275,6 +278,9 @@ export default class Omnigraph {
    */
   async load(input: IngestInput, opts: CallOptions = {}): Promise<Ingest> {
     this.requireWriteLoad('/load', input, opts);
+    this.t.checkPostInput('/load', input, {
+      data: true, branch: true, from: true, mode: true, check: false,
+    }, opts);
     return this.t.request<Ingest>('POST', '/load', {
       body: {
         branch: input.branch,
@@ -308,6 +314,10 @@ export default class Omnigraph {
     opts: CallOptions = {},
   ): Promise<GraphBatchLoad> {
     this.requireWriteLoad('/load/ndjson', input, opts);
+    this.t.checkPostInput('/load/ndjson', input, {
+      ndjson: true, branch: true, from: true, mode: true, check: false,
+      onError: true, maxRejected: true,
+    }, opts);
     return this.t.request<GraphBatchLoad>('POST', '/load/ndjson', {
       query: {
         branch: input.branch,
