@@ -5,6 +5,13 @@ release it is generated from and tested against. Through 0.17.1, the SDK and
 `@modernrelay/omnigraph-mcp` shared one version. Earlier releases are described
 in their GitHub release notes.
 
+## Unreleased
+
+- Branch creation and merge, both load methods, mutations and stored query
+  calls reject unknown input fields and call options with `ConfigurationError`
+  before dispatch. Pass `dryRun` in the merge input and remove extra keys
+  from shared options objects.
+
 ## 0.18.1
 
 Targets omnigraph-server 0.18.1. The HTTP contract remains `0.14`.

@@ -41,15 +41,19 @@ export class QueriesResource {
    * `opts.ifGraphCommit` selects the dedicated conditional mutation route;
    * a stored read is rejected there and an unsupported route never falls back.
    */
-  invoke(
+  async invoke(
     name: string,
     input: InvokeQueryInput = {},
     opts: ConditionalCallOptions = {},
   ): Promise<InvokeQuery> {
+    const queryName = encodeURIComponent(name);
+    this.t.checkPostInput(`/queries/${queryName}`, input, {
+      branch: true, snapshot: true, params: true, expectMutation: true,
+    }, opts, true);
     if (opts.ifGraphCommit !== undefined) {
       return this.t.request<InvokeQuery>(
         'POST',
-        `/queries/${encodeURIComponent(name)}/if-graph-commit`,
+        `/queries/${queryName}/if-graph-commit`,
         {
           body: input,
           headers: { 'Omnigraph-If-Graph-Commit': opts.ifGraphCommit },
@@ -61,7 +65,7 @@ export class QueriesResource {
     }
     return this.t.request<InvokeQuery>(
       'POST',
-      `/queries/${encodeURIComponent(name)}`,
+      `/queries/${queryName}`,
       {
         body: input,
         signal: opts.signal,

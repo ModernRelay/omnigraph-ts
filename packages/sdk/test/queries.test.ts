@@ -1,8 +1,21 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import Omnigraph, { BadRequestError } from '../src';
 import { stubFetch } from './helpers';
 
 describe('queries resource (stored queries)', () => {
+  it.each([
+    ['branchh', { branchh: 'review', params: { name: 'Alice' } }, {}],
+    ['paramz', { paramz: { name: 'Alice' }, expectMutation: false }, {}],
+    ['branch in conditional call options', { expectMutation: true }, { ifGraphCommit: 'c1', branch: 'review' }],
+  ] as const)('rejects %s before any fetch', async (_name, input, opts) => {
+    const fetch = vi.fn();
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    await expect(og.queries.invoke('q', input, opts)).rejects.toMatchObject({
+      name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('guards a stored mutation on its dedicated route without converting params', async () => {
     const { fetch, calls } = stubFetch({
       body: { branch: 'main', query_name: 'retitle', affected_nodes: 1, affected_edges: 0,

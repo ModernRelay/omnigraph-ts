@@ -1,4 +1,5 @@
 import { camelToSnake, snakeToCamel } from './case';
+import type { CallOptions, ConditionalCallOptions } from './internals';
 import {
   ApiContractError,
   ConfigurationError,
@@ -335,6 +336,29 @@ export class Transport {
       });
     }
     return { response, writes };
+  }
+
+  // Validate before projecting fields or converting names. Once an input
+  // has been dropped the server cannot distinguish a typo from a default.
+  // Keep the allowlist exhaustive as the generated request types evolve.
+  checkPostInput<T extends object>(
+    path: string,
+    input: T,
+    fields: Record<keyof NoInfer<T>, boolean>,
+    opts: CallOptions,
+    conditional = false,
+  ): void {
+    const options = {
+      signal: true, ifActor: true, ifGraphCommit: conditional,
+    } satisfies Record<keyof ConditionalCallOptions, boolean>;
+    const check = (value: object, allowed: Record<string, boolean>, kind: string) => {
+      for (const key of Object.keys(value)) {
+        if (!Object.hasOwn(allowed, key) || !allowed[key])
+          throw this.invalidRequest('POST', path, `Unknown ${kind} '${key}' for ${path}`);
+      }
+    };
+    check(input, fields, 'input field');
+    check(opts, options, 'call option');
   }
 
   invalidRequest(
