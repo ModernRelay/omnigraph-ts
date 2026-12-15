@@ -51,7 +51,7 @@ function isRootPath(path: string): boolean {
 function canWrite(method: string, path: string): boolean {
   return (
     !['GET', 'HEAD'].includes(method) &&
-    !['/query', '/export', '/changes/baseline', '/cluster/plan'].includes(path)
+    !['/query', '/export', '/changes/baseline', '/cluster/plan', '/load/check', '/load/ndjson/check'].includes(path)
   );
 }
 

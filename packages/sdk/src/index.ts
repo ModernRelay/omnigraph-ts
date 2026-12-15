@@ -158,7 +158,7 @@ export type {
 } from './types';
 
 // Runtime enum constants — also valid as types via TS declaration merging.
-// Use as values: `og.load({ ..., mode: LoadMode.MERGE })`.
+// Use as values: `og.load({ ..., mode: LoadMode.UPSERT })`.
 // Use as types: `function check(c: ErrorCode) { ... }`.
 export {
   BranchMergeOutcome,

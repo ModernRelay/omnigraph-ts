@@ -56,17 +56,62 @@ describe('top-level client operations', () => {
     expect(report.indexes[0]).toMatchObject({ typeKey: 'node:Person', state: IndexState.LAGGING, entitiesUnindexed: 2 });
   });
 
-  it('refuses load checks before dispatch even when called from untyped JavaScript', async () => {
+  it('refuses missing and retired modes before discovery for both load methods', async () => {
+    const fetch = vi.fn();
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    const error = { name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false };
+    // @ts-expect-error Every JSON load needs an explicit mode.
+    await expect(og.load({ data: '{}\n' })).rejects.toMatchObject(error);
+    // @ts-expect-error Raw NDJSON has no default mode either.
+    await expect(og.loadNdjson({ ndjson: '{}\n' })).rejects.toMatchObject(error);
+    for (const mode of ['merge', 'UPSERT', 'replace ', '', null, undefined, ['overwrite']]) {
+      const expected = mode === 'merge'
+        ? { ...error, message: expect.stringMatching(/merge.*replace.*upsert/) }
+        : error;
+      // @ts-expect-error Exercise the JavaScript call boundary.
+      await expect(og.load({ mode, data: '{}\n' })).rejects.toMatchObject(expected);
+      // @ts-expect-error An array would otherwise serialize as a query parameter.
+      await expect(og.loadNdjson({ mode, ndjson: '{}\n' })).rejects.toMatchObject(expected);
+      // @ts-expect-error Checks use the same explicit mode contract.
+      await expect(og.checkLoad({ mode, data: '{}\n' })).rejects.toMatchObject(expected);
+      // @ts-expect-error Checks use the same explicit mode contract.
+      await expect(og.checkLoadNdjson({ mode, ndjson: '{}\n' })).rejects.toMatchObject(expected);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['append', 'overwrite', 'replace', 'upsert'] as const)(
+    'sends the validated %s mode exactly once for both encodings',
+    async (selected) => {
+      const { fetch, calls } = stubFetch([{ body: {} }, { body: {} }]);
+      const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+      let reads = 0;
+      class Batch {
+        get mode() { return reads++ === 0 ? selected : 'overwrite' as const; }
+      }
+      class JsonBatch extends Batch { data = '{}\n'; }
+      class RawBatch extends Batch { ndjson = '{}\n'; }
+      await og.load(new JsonBatch());
+      expect(reads).toBe(1);
+      reads = 0;
+      await og.loadNdjson(new RawBatch());
+      expect(reads).toBe(1);
+      expect(JSON.parse(calls[0]!.body!)).toEqual({ mode: selected, data: '{}\n' });
+      expect(new URL(calls[1]!.url).searchParams.getAll('mode')).toEqual([selected]);
+    },
+  );
+
+  it('refuses the legacy check flag before dispatch even from untyped JavaScript', async () => {
     const { fetch, calls } = stubFetch([]);
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
     const error = { name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false };
-    const batch = { data: '{}\n', ndjson: '{}\n', check: true };
-    // @ts-expect-error Older servers ignore check and would write this batch.
-    await expect(og.load(batch)).rejects.toMatchObject(error);
-    // @ts-expect-error The raw NDJSON route has the same risk.
-    await expect(og.loadNdjson(batch)).rejects.toMatchObject(error);
+    const batch = { mode: 'append', check: true } as const;
+    // @ts-expect-error The write route refuses the check flag.
+    await expect(og.load({ ...batch, data: '{}\n' })).rejects.toMatchObject(error);
+    // @ts-expect-error Raw NDJSON has its own check route too.
+    await expect(og.loadNdjson({ ...batch, ndjson: '{}\n' })).rejects.toMatchObject(error);
     const options = { check: true, ifActor: 'editor' };
-    await expect(og.load({ data: '{}\n' }, options)).rejects.toMatchObject(error);
+    await expect(og.load({ mode: 'append', data: '{}\n' }, options)).rejects.toMatchObject(error);
     expect(calls).toHaveLength(0);
   });
 
@@ -79,8 +124,8 @@ describe('top-level client operations', () => {
     const error = { name: 'ConfigurationError', requestDispatched: false, outcomeUnknown: false };
     const ndjson = '{"type":"Person","data":{"name":"A"}}\n';
     const options = { ifActor: 'editor', ...opts };
-    await expect(og.load({ data: ndjson, ...input }, options)).rejects.toMatchObject(error);
-    await expect(og.loadNdjson({ ndjson, ...input }, options)).rejects.toMatchObject(error);
+    await expect(og.load({ data: ndjson, mode: 'append', ...input }, options)).rejects.toMatchObject(error);
+    await expect(og.loadNdjson({ ndjson, mode: 'append', ...input }, options)).rejects.toMatchObject(error);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -101,7 +146,7 @@ describe('top-level client operations', () => {
         base_branch: null,
         branch: 'main',
         branch_created: false,
-        mode: 'merge',
+        mode: 'upsert',
         nodes: [{ name: 'Person', entities_loaded: 1 }],
         edges: [],
         total_entities: 1,
@@ -115,7 +160,7 @@ describe('top-level client operations', () => {
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch: withContract(fetch) });
     const r = await og.load({
       branch: 'main',
-      mode: 'merge',
+      mode: 'upsert',
       data: '{"type":"Person","data":{"name":"A"}}\n',
     });
     expect(calls[0]?.method).toBe('POST');
@@ -141,7 +186,7 @@ describe('top-level client operations', () => {
         base_branch: null,
         branch: 'main',
         branch_created: false,
-        mode: 'merge',
+        mode: 'replace',
         nodes: [{ name: 'Person', entities_loaded: 1 }],
         edges: [{ name: 'Knows', entities_loaded: 1 }],
         total_entities: 2,
@@ -152,9 +197,9 @@ describe('top-level client operations', () => {
       },
     });
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch: withContract(fetch) });
-    const r = await og.loadNdjson({ ndjson, branch: 'main', mode: 'merge', onError: LoadOnError.SKIP, maxRejected: 1 });
+    const r = await og.loadNdjson({ ndjson, branch: 'main', mode: 'replace', onError: LoadOnError.SKIP, maxRejected: 1 });
     expect(calls[0]?.method).toBe('POST');
-    expect(calls[0]?.url).toBe('http://x/graphs/g/load/ndjson?branch=main&mode=merge&on_error=skip&max_rejected=1');
+    expect(calls[0]?.url).toBe('http://x/graphs/g/load/ndjson?branch=main&mode=replace&on_error=skip&max_rejected=1');
     // The body must pass through verbatim — no JSON re-encoding, no
     // camel-to-snake rewriting of the user-schema `data` keys.
     expect(calls[0]?.body).toBe(ndjson);
@@ -170,12 +215,54 @@ describe('top-level client operations', () => {
 
   it('loadNdjson omits absent query params entirely', async () => {
     const { fetch, calls } = stubFetch({
-      body: { branch: 'main', branch_created: false, mode: 'merge', nodes: [], edges: [] },
+      body: { branch: 'main', branch_created: false, mode: 'append', nodes: [], edges: [] },
     });
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch: withContract(fetch) });
-    await og.loadNdjson({ ndjson: '{"type":"Person","data":{}}\n' });
-    // No `?` — branch/from/mode fall back to server defaults on the wire.
-    expect(calls[0]?.url).toBe('http://x/graphs/g/load/ndjson');
+    await og.loadNdjson({ mode: 'append', ndjson: '{"type":"Person","data":{}}\n' });
+    expect(calls[0]?.url).toBe('http://x/graphs/g/load/ndjson?mode=append');
+  });
+
+  it('validates on dedicated check routes with the same payload and request options', async () => {
+    const payload = '{"type":"Person","data":{"name":"A"}}\n';
+    const body = { status: 'checked', mode: 'replace', branch_created: false, commit: null };
+    const { fetch, calls } = stubFetch([{ body }, { body }]);
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    const input = { mode: 'replace', branch: 'next', from: 'main' } as const;
+    const opts = { ifActor: 'editor' };
+    const json = await og.checkLoad({ ...input, data: payload }, opts);
+    const raw = await og.checkLoadNdjson({
+      ...input, ndjson: payload, onError: 'skip', maxRejected: 1,
+    }, opts);
+    expect(json.status).toBe(LoadStatus.CHECKED);
+    expect(raw).toEqual(json);
+    expect(calls.map((call) => call.url)).toEqual([
+      'http://x/graphs/g/load/check',
+      'http://x/graphs/g/load/ndjson/check?branch=next&from=main&mode=replace&on_error=skip&max_rejected=1',
+    ]);
+    expect(calls.map((call) => call.headers['omnigraph-if-actor'])).toEqual(['editor', 'editor']);
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ ...input, data: payload });
+    expect(calls[1]?.body).toBe(payload);
+    expect(calls[1]?.headers['content-type']).toBe('application/x-ndjson');
+  });
+
+  it('never retries a missing check endpoint as a write', async () => {
+    const { fetch, calls } = stubFetch([{ status: 404 }, { status: 404 }]);
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    const err = { status: 404, requestDispatched: true, outcomeUnknown: false };
+    await expect(og.checkLoad({ mode: 'append', data: '{}\n' })).rejects.toMatchObject(err);
+    await expect(og.checkLoadNdjson({ mode: 'append', ndjson: '{}\n' })).rejects.toMatchObject(err);
+    expect(calls.map((call) => new URL(call.url).pathname)).toEqual([
+      '/graphs/g/load/check', '/graphs/g/load/ndjson/check',
+    ]);
+  });
+
+  it('refuses a contradictory check receipt', async () => {
+    const { fetch } = stubFetch({
+      body: { status: 'published', mode: 'replace', branch_created: false, commit: {} },
+    });
+    const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
+    await expect(og.checkLoad({ mode: 'replace', data: '{}\n' }))
+      .rejects.toMatchObject({ name: 'ApiContractError', requestDispatched: true });
   });
 });
 
@@ -415,9 +502,9 @@ it('access reports the OAuth client of an OIDC token beside the actor', async ()
 });
 
 it('exposes unsupported server-side embedding generation instead of implying it ran', async () => {
-  const { fetch } = stubFetch({ body: { branch: 'main', mode: 'merge', nodes: [], edges: [], embedding_generation: 'unsupported' } });
+  const { fetch } = stubFetch({ body: { branch: 'main', mode: 'upsert', nodes: [], edges: [], embedding_generation: 'unsupported' } });
   const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
-  expect((await og.load({ data: '{}\n' })).embeddingGeneration).toBe('unsupported');
+  expect((await og.load({ mode: 'upsert', data: '{}\n' })).embeddingGeneration).toBe('unsupported');
 });
 
 it('access returns actorId and scoped actions with an actor precondition', async () => {

@@ -189,15 +189,15 @@ export type BranchMergeInput = Camelize<BranchMergeRequest>;
 export type MutationInput = Camelize<ChangeRequest>;
 export type ExportInput = Camelize<ExportRequest>;
 export type IndexStatusInput = Camelize<NonNullable<IndexStatusData['query']>>;
-// Earlier servers on HTTP contract 0.14 ignore check and perform a write.
-// Exclude even a check passed through a variable, not just object literals.
-type WriteLoad<T> = Omit<Camelize<T>, 'check'> & { check?: never };
-export type IngestInput = WriteLoad<IngestRequest>;
+// The method selects a check or a write. Exclude the legacy flag even
+// through variables, where TypeScript permits extra fields.
+type LoadInput<T> = Omit<Camelize<T>, 'check'> & { check?: never };
+export type IngestInput = LoadInput<IngestRequest>;
 /**
  * Input for `loadNdjson` (`POST /load/ndjson`). The body is raw NDJSON.
  * The other options travel as query parameters.
  */
-export type LoadNdjsonInput = WriteLoad<NonNullable<LoadNdjsonData['query']>> & {
+export type LoadNdjsonInput = LoadInput<NonNullable<LoadNdjsonData['query']>> & {
   /**
    * Strict graph-level NDJSON: each nonblank line is exactly one node
    * envelope `{"type":"<Node>","data":{...}}` or edge envelope
@@ -210,7 +210,7 @@ export type InvokeQueryInput = Camelize<InvokeStoredQueryRequest>;
 
 // Enums and discriminators are unchanged (no snake-case keys to convert).
 // Re-export both the runtime values (constant objects) and the types so
-// callers can write `LoadMode.MERGE` and `mode: LoadMode` interchangeably.
+// callers can write `LoadMode.UPSERT` and `mode: LoadMode` interchangeably.
 export {
   ErrorCode,
   AccessAction,

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { OperationDatasetOutcome, OperationOutcome, OperationRequest } from '../src';
 import Omnigraph, {
   ConflictError,
+  HTTP_API_CONTRACT,
   isTerminal,
   newOperationId,
   NetworkError,
@@ -88,7 +89,7 @@ describe('operations resource', () => {
   it('a lost submission is outcome unknown and is not retried', async () => {
     let posts = 0;
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch: async (_input, init) => {
-      if (init?.method === 'HEAD') return new Response(null, { headers: { 'Omnigraph-Http-Api': '0.14' } });
+      if (init?.method === 'HEAD') return new Response(null, { headers: { 'Omnigraph-Http-Api': HTTP_API_CONTRACT } });
       posts++;
       throw new TypeError('socket hang up');
     } });
@@ -99,7 +100,7 @@ describe('operations resource', () => {
 
   it('a lost lookup is not outcome unknown', async () => {
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch: async (_input, init) => {
-      if (init?.method === 'HEAD') return new Response(null, { headers: { 'Omnigraph-Http-Api': '0.14' } });
+      if (init?.method === 'HEAD') return new Response(null, { headers: { 'Omnigraph-Http-Api': HTTP_API_CONTRACT } });
       throw new TypeError('socket hang up');
     } });
     await expect(og.operations.get(ID)).rejects.toMatchObject({ outcomeUnknown: false });

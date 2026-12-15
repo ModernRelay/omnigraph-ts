@@ -5,11 +5,11 @@
 /**
  * The omnigraph-server release this build of the SDK was generated against.
  */
-export const SERVER_VERSION = "0.18.1";
+export const SERVER_VERSION = "0.18.2";
 /**
  * The HTTP contract every request sends and every response must carry. It is
  * the spec's header value, not the server's major.minor: a server release can
  * keep an earlier contract. Mismatched discovery or response headers fail closed.
  */
-export const HTTP_API_CONTRACT = "0.14";
+export const HTTP_API_CONTRACT = "0.15";
 export const HTTP_API_CONTRACT_HEADER = 'Omnigraph-Http-Api';
