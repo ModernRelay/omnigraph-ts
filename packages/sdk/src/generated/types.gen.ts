@@ -56,12 +56,11 @@ export type AccessOutput = {
   client_id?: string | null;
   graph_id: string;
   /**
-   * Actions allowed with no branch named: the graph-scoped ones, and the
-   * branch-scoped ones a single rule allows on every branch (a rule with no
-   * branch scope, `branch_scope: any` or `target_branch_scope: any`).
-   * Rules that cover every branch only together, one for protected
-   * branches and one for the rest, allow each named branch but leave the
-   * action out of this list; read `actions` for a branch.
+   * Actions allowed with neither branch named. One rule must allow the
+   * action with every applicable scope omitted or set to `any`. Separate
+   * rules for protected and unprotected branches can cover all named
+   * branches while leaving the action out of this list. See `actions`
+   * for the decision on a particular branch or pair.
    */
   graph_wide: Array<AccessAction>;
   /**
@@ -619,7 +618,10 @@ export type ChangeRequest = {
    */
   params?: unknown;
   /**
-   * GQ mutation source containing `insert`, `update`, or `delete` statements.
+   * GQ mutation source. `insert` creates only. On a type with `@key`, both
+   * `upsert` and `replace` create missing rows. On a match, `upsert` keeps
+   * omitted properties and `replace` clears omitted nullable properties.
+   * Use `update` for selected nodes or `delete` to remove rows.
    * May declare multiple named mutations; pick one with `name`. May instead
    * be one branch statement (grammar: `BranchStmt` in `omnigraph-compiler`),
    * sent with no `name`, `params`, or `branch`.
@@ -1269,9 +1271,9 @@ export type IngestRequest = {
    */
   branch?: string | null;
   /**
-   * Run every validation and resolution the load would, write nothing, and
-   * report what it would load (`check: true` in the report, no commit).
-   * Defaults to `false`.
+   * On `POST /load`, `true` asks for validation only (default `false`).
+   * Older servers can ignore this flag and publish. Use `POST /load/check`,
+   * which always validates without writing, regardless of this field.
    */
   check?: boolean | null;
   /**
@@ -1285,7 +1287,12 @@ export type IngestRequest = {
    * existing branch.
    */
   from?: string | null;
-  mode?: null | LoadMode;
+  /**
+   * Required, including on checks. `append` refuses existing ids, `replace` writes
+   * whole rows, `upsert` requires `@key` and keeps omitted properties on a match, and
+   * `overwrite` replaces every type represented in the batch.
+   */
+  mode: LoadMode;
 };
 
 /**
@@ -1317,7 +1324,8 @@ export type InvokeStoredQueryRequest = {
    */
   expect_mutation?: boolean | null;
   /**
-   * JSON object whose keys match the stored query's declared parameters.
+   * JSON object keyed by declared parameter name. Unknown names are
+   * rejected even when the omitted parameter is nullable.
    */
   params?: unknown;
   /**
@@ -1354,8 +1362,8 @@ export type LoadEmbeddingGeneration =
 /**
  * What a `load csv` statement's plan measured as it ran, beside the
  * statement's [`ChangeOutput`]: the source partitions and bytes it read, the
- * count its sink staged, and what each operator did. Absent for an append
- * or merge load, which the keyed adapters run, and for every other change.
+ * count its sink staged, and what each operator did. Only an overwrite
+ * load reports this plan. The keyed adapters run append, replace and upsert.
  */
 export type LoadExecutedOutput = {
   /**
@@ -1383,7 +1391,8 @@ export type LoadExecutedOutput = {
 export const LoadMode = {
   OVERWRITE: "overwrite",
   APPEND: "append",
-  MERGE: "merge",
+  REPLACE: "replace",
+  UPSERT: "upsert",
 } as const;
 
 /**
@@ -1444,8 +1453,8 @@ export type LoadOperatorExecutedOutput = {
 };
 
 /**
- * The one report every load door answers (the CLI's `--json`, `POST /load`,
- * `POST /load/ndjson` and the MCP `load` tool), built from the engine's
+ * The shared report for the CLI, HTTP load and check routes, and MCP
+ * `load` tool, built from the engine's
  * outcome by [`load_report`]: the counts per type, the commit, the index
  * states, the records a `skip` load rejected and the stage timings.
  */
@@ -1768,9 +1777,8 @@ export type QueryRequest = {
    */
   params?: unknown;
   /**
-   * GQ read-query source. May declare one or more named queries; pick one
-   * with `name` when more than one is declared. Mutations
-   * (`insert`/`update`/`delete`) get 400 — use `POST /mutate` instead. May be the branch
+   * GQ read-query source. If it declares several queries, pick one with
+   * `name`. Mutations get 400. Use `POST /mutate` for writes. May be the branch
    * statement `branch list` or a branch control read (`branch diff …`,
    * `branch merge-base …`, `branch merge … dry run`), sent with no `name`,
    * `params`, `branch`, or `snapshot`; or one `explain` statement (`explain query …`), which
@@ -2173,9 +2181,9 @@ export type DeploymentStatusData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2240,9 +2248,9 @@ export type DeploymentApplyData = {
   body: DeploymentRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2320,9 +2328,9 @@ export type DeploymentLookupData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2392,9 +2400,9 @@ export type DeploymentPlanData = {
   body: PlanRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2470,9 +2478,9 @@ export type ListGraphsData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2529,9 +2537,9 @@ export type DiscoverGraphsData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2586,9 +2594,9 @@ export type AccessData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2668,9 +2676,9 @@ export type BlobClearData = {
      */
     "If-Match"?: string | null;
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2789,9 +2797,9 @@ export type BlobGetData = {
      */
     "If-Range"?: string | null;
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -2910,9 +2918,9 @@ export type BlobStatData = {
      */
     "If-Range"?: string | null;
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3010,9 +3018,9 @@ export type BlobPutData = {
      */
     "If-Match"?: string | null;
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3123,9 +3131,9 @@ export type BranchListData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3204,9 +3212,9 @@ export type BranchCreateData = {
   body: BranchCreateRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3293,9 +3301,9 @@ export type BranchDiffData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3407,9 +3415,9 @@ export type BranchMergeData = {
   body: BranchMergeRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3500,9 +3508,9 @@ export type BranchMergeBaseData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3583,9 +3591,9 @@ export type BranchDeleteData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3664,9 +3672,9 @@ export type ChangesPollData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3793,9 +3801,9 @@ export type ChangesBaselineData = {
   body: ChangeBaselineRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3875,9 +3883,9 @@ export type CommitListData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -3975,9 +3983,9 @@ export type CommitDropData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4051,9 +4059,9 @@ export type CommitShowData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4127,9 +4135,9 @@ export type CommitChangesData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4241,9 +4249,9 @@ export type CommitPublishData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4318,9 +4326,9 @@ export type DiffData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4429,9 +4437,9 @@ export type ExportData = {
   body: ExportRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4515,9 +4523,9 @@ export type IndexStatusData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4593,9 +4601,9 @@ export type LoadData = {
   body: IngestRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4677,16 +4685,13 @@ export type LoadResponses = {
 
 export type LoadResponse = LoadResponses[keyof LoadResponses];
 
-export type LoadNdjsonData = {
-  /**
-   * Strict raw graph-level NDJSON. Each nonblank line is exactly one node envelope {"type":"<Node>","id":"<entity-id>","data":{...}} or edge envelope {"edge":"<Edge>","id":"<entity-id>","from":"<src-id>","to":"<dst-id>","data":{...}}. `data` defaults to {} and holds user properties; the optional top-level `id` follows ordinary ID semantics. Legacy-vintage graphs also accept `data.id` as identity when top-level `id` is absent and refuse both placements together. Duplicate, unknown, reserved physical, and noncanonical supplied entity-ID members are refused.
-   */
-  body: string;
+export type LoadCheckData = {
+  body: IngestRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4698,7 +4703,98 @@ export type LoadNdjsonData = {
      */
     graph_id: string;
   };
-  query?: {
+  query?: never;
+  url: "/graphs/{graph_id}/load/check";
+};
+
+export type LoadCheckErrors = {
+  /**
+   * Invalid load request or batch; api_contract_mismatch when the required API contract header is missing, duplicated or unsupported
+   */
+  400: ErrorOutput;
+  /**
+   * Unauthorized; unauthorized when no bearer credential is presented or the server refuses it
+   */
+  401: ErrorOutput;
+  /**
+   * Forbidden
+   */
+  403: ErrorOutput;
+  /**
+   * Target branch missing without `from`; not_found when no graph `graph_id` is served or the caller may not see it, or when no route serves the path
+   */
+  404: ErrorOutput;
+  /**
+   * method_not_allowed when the path is served, but not with this method
+   */
+  405: ErrorOutput;
+  /**
+   * request_timeout when the request body deadline passes before operation admission
+   */
+  408: ErrorOutput;
+  /**
+   * Load conflict
+   */
+  409: ErrorOutput;
+  /**
+   * actor_mismatch when Omnigraph-If-Actor names another actor than the credential resolves to
+   */
+  412: ErrorOutput;
+  /**
+   * Request, load, or external Blob admission exceeds a bounded ceiling; payload_too_large when the request body exceeds its route limit before operation admission
+   */
+  413: ErrorOutput;
+  /**
+   * An allowed external Blob source could not be probed or read
+   */
+  424: ErrorOutput;
+  /**
+   * Per-actor admission cap exceeded; too_many_requests when server observer, ingress or operation admission capacity is exhausted; honor Retry-After
+   */
+  429: ErrorOutput;
+  /**
+   * Internal failure (code `internal`) during validation
+   */
+  500: ErrorOutput;
+  /**
+   * An overlapping durable recovery intent must be resolved before retry; graph_unavailable for a known graph that is not served, or service_unavailable when server operation admission is closed; honor Retry-After, and reconcile any earlier write before retrying
+   */
+  503: ErrorOutput;
+};
+
+export type LoadCheckError = LoadCheckErrors[keyof LoadCheckErrors];
+
+export type LoadCheckResponses = {
+  /**
+   * Validated load with status `checked`, `commit: null` and `branch_created: false`
+   */
+  200: LoadReportOutput;
+};
+
+export type LoadCheckResponse = LoadCheckResponses[keyof LoadCheckResponses];
+
+export type LoadNdjsonData = {
+  /**
+   * Strict raw graph-level NDJSON. Each nonblank line is exactly one node envelope {"type":"<Node>","id":"<entity-id>","data":{...}} or edge envelope {"edge":"<Edge>","id":"<entity-id>","from":"<src-id>","to":"<dst-id>","data":{...}}. `data` defaults to {} and holds user properties; the optional top-level `id` follows ordinary ID semantics. Legacy-vintage graphs also accept `data.id` as identity when top-level `id` is absent and refuse both placements together. Duplicate, unknown, reserved physical, and noncanonical supplied entity-ID members are refused.
+   */
+  body: string;
+  headers: {
+    /**
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
+     */
+    "Omnigraph-Http-Api": "0.15";
+    /**
+     * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
+     */
+    "Omnigraph-If-Actor"?: string;
+  };
+  path: {
+    /**
+     * Graph id to route the request to. The `og_` prefix is reserved for system graphs. `og_catalog` is the built-in, storage-free catalogue: it serves only POST /query and GET /schema with their ordinary response bodies. Its query refuses `branch` and `snapshot`; every other route under /graphs/og_catalog returns 405 `method_not_allowed` before effects.
+     */
+    graph_id: string;
+  };
+  query: {
     /**
      * Target branch. Defaults to `main`. Without `from`, it must exist.
      */
@@ -4708,19 +4804,23 @@ export type LoadNdjsonData = {
      */
     from?: string;
     /**
-     * How existing entities are handled. Defaults to `merge`.
+     * Required, including on checks. `append` refuses existing ids, `replace` writes
+     * whole rows, `upsert` requires `@key` and keeps omitted properties on a match, and
+     * `overwrite` replaces every type represented in the batch.
      */
-    mode?: LoadMode;
+    mode: LoadMode;
     /**
-     * Run every validation and resolution the load would, write nothing, and
-     * report what it would load. Defaults to `false`.
+     * On `POST /load/ndjson`, `true` asks for validation only (default `false`).
+     * Older servers can ignore this flag and publish. Use `POST /load/ndjson/check`,
+     * which always validates without writing, regardless of this parameter.
      */
     check?: boolean;
     /**
      * What a faulty record does: `fail` (the default) refuses the whole load,
      * `skip` rejects record-level faults (an unparseable line, an unknown
-     * type, a value of the wrong type), loads the rest as one atomic commit,
-     * and lists the rejected records. A fault of the set as a whole (a
+     * type, a value of the wrong type) and lists the rejected records.
+     * A load commits the rest atomically. A check only reports what it
+     * would load. A fault of the set as a whole (a
      * duplicate key, an edge with no endpoint) is never skipped. `skip` is
      * refused with `mode=overwrite`.
      */
@@ -4797,20 +4897,153 @@ export type LoadNdjsonError = LoadNdjsonErrors[keyof LoadNdjsonErrors];
 
 export type LoadNdjsonResponses = {
   /**
-   * One committed graph-batch result
+   * Graph-batch load report
    */
   200: LoadReportOutput;
 };
 
 export type LoadNdjsonResponse = LoadNdjsonResponses[keyof LoadNdjsonResponses];
 
+export type LoadNdjsonCheckData = {
+  /**
+   * The same strict node and edge envelopes as POST /load/ndjson, one per nonblank line.
+   */
+  body: string;
+  headers: {
+    /**
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
+     */
+    "Omnigraph-Http-Api": "0.15";
+    /**
+     * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
+     */
+    "Omnigraph-If-Actor"?: string;
+  };
+  path: {
+    /**
+     * Graph id to route the request to. The `og_` prefix is reserved for system graphs. `og_catalog` is the built-in, storage-free catalogue: it serves only POST /query and GET /schema with their ordinary response bodies. Its query refuses `branch` and `snapshot`; every other route under /graphs/og_catalog returns 405 `method_not_allowed` before effects.
+     */
+    graph_id: string;
+  };
+  query: {
+    /**
+     * Target branch. Defaults to `main`. Without `from`, it must exist.
+     */
+    branch?: string;
+    /**
+     * Parent branch used to create a missing target branch.
+     */
+    from?: string;
+    /**
+     * Required, including on checks. `append` refuses existing ids, `replace` writes
+     * whole rows, `upsert` requires `@key` and keeps omitted properties on a match, and
+     * `overwrite` replaces every type represented in the batch.
+     */
+    mode: LoadMode;
+    /**
+     * On `POST /load/ndjson`, `true` asks for validation only (default `false`).
+     * Older servers can ignore this flag and publish. Use `POST /load/ndjson/check`,
+     * which always validates without writing, regardless of this parameter.
+     */
+    check?: boolean;
+    /**
+     * What a faulty record does: `fail` (the default) refuses the whole load,
+     * `skip` rejects record-level faults (an unparseable line, an unknown
+     * type, a value of the wrong type) and lists the rejected records.
+     * A load commits the rest atomically. A check only reports what it
+     * would load. A fault of the set as a whole (a
+     * duplicate key, an edge with no endpoint) is never skipped. `skip` is
+     * refused with `mode=overwrite`.
+     */
+    on_error?: LoadOnError;
+    /**
+     * With `on_error=skip`, the most records a load may reject before it
+     * refuses entirely and loads nothing. Defaults to 100.
+     */
+    max_rejected?: number;
+  };
+  url: "/graphs/{graph_id}/load/ndjson/check";
+};
+
+export type LoadNdjsonCheckErrors = {
+  /**
+   * Invalid load request or batch; api_contract_mismatch when the required API contract header is missing, duplicated or unsupported
+   */
+  400: ErrorOutput;
+  /**
+   * Unauthorized; unauthorized when no bearer credential is presented or the server refuses it
+   */
+  401: ErrorOutput;
+  /**
+   * Forbidden
+   */
+  403: ErrorOutput;
+  /**
+   * Target branch missing without `from`; not_found when no graph `graph_id` is served or the caller may not see it, or when no route serves the path
+   */
+  404: ErrorOutput;
+  /**
+   * method_not_allowed when the path is served, but not with this method
+   */
+  405: ErrorOutput;
+  /**
+   * request_timeout when the request body deadline passes before operation admission
+   */
+  408: ErrorOutput;
+  /**
+   * Load conflict
+   */
+  409: ErrorOutput;
+  /**
+   * actor_mismatch when Omnigraph-If-Actor names another actor than the credential resolves to
+   */
+  412: ErrorOutput;
+  /**
+   * Request, load, or external Blob admission exceeds a bounded ceiling; payload_too_large when the request body exceeds its route limit before operation admission
+   */
+  413: ErrorOutput;
+  /**
+   * Content-Type must be application/x-ndjson
+   */
+  415: ErrorOutput;
+  /**
+   * An allowed external Blob source could not be probed or read
+   */
+  424: ErrorOutput;
+  /**
+   * Per-actor admission cap exceeded; too_many_requests when server observer, ingress or operation admission capacity is exhausted; honor Retry-After
+   */
+  429: ErrorOutput;
+  /**
+   * Internal failure (code `internal`) during validation
+   */
+  500: ErrorOutput;
+  /**
+   * An overlapping durable recovery intent must be resolved before retry; graph_unavailable for a known graph that is not served, or service_unavailable when server operation admission is closed; honor Retry-After, and reconcile any earlier write before retrying
+   */
+  503: ErrorOutput;
+};
+
+export type LoadNdjsonCheckError =
+  LoadNdjsonCheckErrors[keyof LoadNdjsonCheckErrors];
+
+export type LoadNdjsonCheckResponses = {
+  /**
+   * Validated load with status `checked`, `commit: null` and `branch_created: false`
+   */
+  200: LoadReportOutput;
+};
+
+export type LoadNdjsonCheckResponse =
+  LoadNdjsonCheckResponses[keyof LoadNdjsonCheckResponses];
+
 export type MutateData = {
   body: ChangeRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4904,9 +5137,9 @@ export type MutateIfGraphCommitData = {
      */
     "Omnigraph-If-Graph-Commit": string;
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -4994,9 +5227,9 @@ export type StartOptimizeData = {
   body: StartOptimizeRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -5080,9 +5313,9 @@ export type GetOperationData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -5158,9 +5391,9 @@ export type CancelOperationData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -5241,9 +5474,9 @@ export type QueriesListData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -5314,9 +5547,9 @@ export type QueryInvokeData = {
   body?: null | InvokeStoredQueryRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -5411,9 +5644,9 @@ export type QueryInvokeIfGraphCommitData = {
      */
     "Omnigraph-If-Graph-Commit": string;
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -5505,9 +5738,9 @@ export type QueryData = {
   body: QueryRequest;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -5597,9 +5830,9 @@ export type SchemaShowData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */
@@ -5669,9 +5902,9 @@ export type SnapshotData = {
   body?: never;
   headers: {
     /**
-     * exactly one Omnigraph-Http-Api header with value 0.14 is required
+     * exactly one Omnigraph-Http-Api header with value 0.15 is required
      */
-    "Omnigraph-Http-Api": "0.14";
+    "Omnigraph-Http-Api": "0.15";
     /**
      * The actor the caller expects its credential to resolve to. A mismatch is refused with 412 actor_mismatch before graph lookup or effects; a match changes nothing.
      */

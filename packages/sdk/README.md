@@ -1,6 +1,6 @@
 # @modernrelay/omnigraph
 
-TypeScript client generated from and tested against **Omnigraph 0.18.1** (HTTP contract 0.14), with typed errors, exact write receipts,
+TypeScript client for **Omnigraph 0.18.2** (HTTP contract 0.15), with typed errors, exact write receipts,
 streaming exports, and cluster deployment APIs. Requires Node.js 22 or newer.
 
 ```sh
@@ -48,7 +48,7 @@ For example, `await og.branches.merge({ source: 'topic', dryRun: true })`
 previews a merge. Omitting `dryRun` requests a real merge. The SDK rejects
 `dry_run`, a second argument containing `dryRun`, and other unknown top-level
 keys before any network request. This check covers `branches.merge`,
-`branches.create`, `load`, `loadNdjson`, `mutate` and `queries.invoke`.
+`branches.create`, `load`, `loadNdjson`, `checkLoad`, `checkLoadNdjson`, `mutate` and `queries.invoke`.
 The server checks the names inside stored query `params` against the registered
 declaration. Older servers may ignore undeclared names.
 
@@ -56,8 +56,8 @@ declaration. Older servers may ignore undeclared names.
 
 ```ts
 const changed = await og.mutate({
-  query: 'query rename($old: String, $name: String) { update Person set { name: $name } where name = $old }',
-  params: { old: 'Alice', name: 'Alicia' },
+  query: 'query setAge($name: String, $age: I32) { update Person set { age: $age } where name = $name }',
+  params: { name: 'Alice', age: 31 },
   branch: 'main',
 }, { ifGraphCommit: result.graphCommitId! });
 
@@ -80,36 +80,54 @@ A timeout, abort, or lost response does not cancel an accepted server operation.
 Reconcile intended content and relevant history before replaying a write.
 Separately reading the branch head does not identify which writer committed.
 
+## Load or check data
+
+Every load and check requires a `mode`. For a type with `@key`, include every
+key property and both endpoints of an edge.
+
+| Mode | Effect |
+| --- | --- |
+| `append` | Insert new rows. An existing identity fails the batch. |
+| `upsert` | Require `@key`. Preserve omitted properties on a match. Explicit `null` clears a nullable property. A new row needs all required properties. |
+| `replace` | Write complete rows by identity. Omitted nullable properties become null. Other rows remain. |
+| `overwrite` | Replace the entire contents of each type in the batch. |
+
+With `Person.name` as the key, check a batch and then write it on a review branch.
+
 ```ts
 await og.branches.create({ name: 'review', from: 'main' });
-await og.load({
+const batch = {
   branch: 'review',
-  mode: 'merge',
+  mode: 'upsert',
   data: '{"type":"Person","data":{"name":"Bob","age":28}}\n',
-});
+} as const;
+await og.checkLoad(batch);
+await og.load(batch);
 const receipt = await og.branches.merge({ source: 'review', target: 'main' });
 await og.branches.delete('review');
 ```
 
-`merge` load mode upserts stable keys; it does not deduplicate requests.
-`append` rejects key collisions; `overwrite` replaces supplied types.
-A missing branch requires explicit `from`. Oversized loads return 413: split
-into separate commits. `loadNdjson({ branch, mode, ndjson })` accepts the same
-node/edge envelopes as a raw NDJSON body. Read the live schema before constructing
-envelopes; explicit entity identity is top-level `id`.
+`checkLoad` and `checkLoadNdjson` use dedicated validation routes. They never
+fall back to a write. A check creates no branch or commit and reserves no
+keys. The write validates again against the state it finds. The SDK refuses
+the legacy `check` option on all four methods.
 
-Both load methods **write data**. They reject `check` before dispatch because
-older servers on the same HTTP contract can ignore that field and commit the
-batch. A matching contract header alone cannot guarantee a dry run.
+Use `from` to create a missing branch on a write. `loadNdjson` accepts node
+and edge envelopes as a raw NDJSON body. Explicit entity identity is top-level
+`id`.
+
+After HTTP 413, split an incremental load only if each batch can commit
+independently. Keep all rows of each type together for `overwrite`. Repeating
+`overwrite` for the same type discards the previous batch.
 
 By default, a bad record fails the load. With `loadNdjson`, you can skip
-record-level errors on append or merge and bound the number of rejections.
+record-level errors on `append`, `replace` or `upsert` and bound the number of rejections.
 
 ```ts
 const report = await og.loadNdjson({
   branch: 'main',
-  mode: 'merge',
-  ndjson: batch,
+  mode: 'upsert',
+  ndjson: batch.data,
   onError: 'skip',
   maxRejected: 5,
 });
@@ -314,7 +332,7 @@ actor may do.
 Schema changes use cluster deployments; `schema.apply()` and the old HTTP
 compatibility routes are unavailable.
 Existing data migration depends on its storage format; follow the authoritative
-[upgrade guide](https://github.com/ModernRelay/omnigraph/blob/v0.18.1/docs/user/operations/upgrade.md).
+[upgrade guide](https://github.com/ModernRelay/omnigraph/blob/main/docs/user/operations/upgrade.md).
 The SDK does not convert stored graphs or legacy credentials.
 
 `SERVER_VERSION` identifies the pinned server release and `HTTP_API_CONTRACT`
@@ -322,9 +340,28 @@ the header contract its spec requires. The SDK package version matches the
 pinned release, including its patch number. Each client has
 isolated configuration and supports a custom `fetch` for testing or tracing.
 
+## Upgrading from 0.18.1
+
+Upgrade the server, CLI and SDK together. HTTP contract `0.15` protects
+against executing a strict `insert` on a server that silently replaces rows.
+Review stored queries as well as GQ sent through `mutate`.
+
+- GQ `insert` now fails on a matching key. Use `upsert` for partial writes or
+  `replace` for the previous whole-row behavior. Both require `@key` in GQ.
+  A node `update` still changes matching rows only.
+- To keep a field on a matching row, leave its assignment out of the GQ
+  `upsert`. If the query assigns `age: $age` and declares `$age: I32?`,
+  omitting `age` from `params` binds null and clears a nullable age.
+- Every load now requires an explicit mode. Replace `LoadMode.MERGE`, the
+  string `'merge'` and omitted modes with `LoadMode.REPLACE` to preserve the
+  former behavior. Use `LoadMode.UPSERT` to keep fields absent from incoming
+  records. Choose `replace` when restoring exported rows that omit null-valued
+  properties. Branch merges are unchanged.
+- Use `checkLoad` or `checkLoadNdjson` for a [validation run](#load-or-check-data).
+
 ## Upgrading from 0.17
 
-Use a 0.18 server for `indexStatus`, readiness index counts and the new
+Omnigraph 0.18 introduced `indexStatus`, readiness index counts and the new
 load reports. The `Ingest` and `GraphBatchLoad` types now alias `LoadReport`.
 Handle an absent or null `uri`. Branch details include `writerEpoch` and
 `held`, and `writerFenced` can include `admission` and `currentAdmission`.
@@ -336,7 +373,7 @@ retained snapshot after `GoneError` (410 `snapshot_released`). The old
 
 ## Upgrading from 0.16
 
-The HTTP contract remains `0.14`. Handle absent or null branch `head` and `updatedAt` values and inspect
+Handle absent or null branch `head` and `updatedAt` values and inspect
 `retirementPending` before using branch details. The new `branch_exists`,
 `branch_deleted`, and `branch_not_ready` codes are `ConflictError` responses;
 inspect their disposition before deciding whether a request may have had effects.
@@ -345,8 +382,7 @@ CLI and server together and consult the tagged upgrade guide for stored graphs.
 
 ## Upgrading from 0.14
 
-The wire contract is unchanged (`Omnigraph-Http-Api: 0.14`), but available routes,
-fields and authorization behavior depend on the server release. `listDetailed()` and `ranking` need
+Available routes, fields and authorization behavior depend on the server release. `listDetailed()` and `ranking` need
 omnigraph-server 0.15, and `operations` and `writer_fenced` need 0.16. New in
 0.16: `og.operations`, `newOperationId`, `WriterFencedError`, the `maintain`
 access action, and dry-run merges classified as reads. New in 0.15: `branches.listDetailed()`, `Read.ranking` with the
@@ -356,9 +392,7 @@ See [CHANGELOG.md](../../CHANGELOG.md).
 
 ## Upgrading from 0.13
 
-Upgrade server and client together. The 0.13 clients and servers speak a
-different HTTP contract; this release requires `0.14` and is tested against
-the stable 0.18.1 server.
+Upgrade server and client together. This SDK requires HTTP contract `0.15`.
 
 - `commits.list()` now returns `{ commits, headCommitId?, nextPageToken? }`,
   preserving the server's page metadata. Use `listing: 'history'` (default),

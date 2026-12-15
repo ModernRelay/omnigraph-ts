@@ -11,7 +11,8 @@
   },
   "packageManager": "pnpm@9.15.0",
   "omnigraph": {
-    "serverVersion": "0.18.1"
+    "serverVersion": "0.18.2",
+    "serverRef": "2a0c8ee51a70cf3fcbfe6fc5349102d5765262a8"
   },
   "scripts": {
     "sync-spec": "tsx scripts/sync-spec.ts",

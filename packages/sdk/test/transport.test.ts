@@ -91,7 +91,7 @@ describe('transport error handling', () => {
       received = init?.signal ?? null;
       return new Response('{}', {
         status: 200,
-        headers: { 'Omnigraph-Http-Api': '0.14' },
+        headers: { 'Omnigraph-Http-Api': '0.15' },
       });
     }) as unknown as typeof globalThis.fetch;
     const og = new Omnigraph({ baseUrl: 'http://x', fetch: captured });
@@ -168,7 +168,7 @@ describe('transport graphId prefixing', () => {
       base_branch: 'main',
       branch: 'main',
       branch_created: false,
-      mode: 'merge',
+      mode: 'upsert',
       nodes: [],
       edges: [],
       total_entities: 0,
@@ -208,7 +208,7 @@ describe('transport graphId prefixing', () => {
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'alpha', fetch });
     await og.query({ query: 'query q() {}' });
     await og.mutate({ query: 'query q() {}' });
-    await og.load({ branch: 'main', mode: 'merge', data: '{}\n' });
+    await og.load({ branch: 'main', mode: 'upsert', data: '{}\n' });
     await og.snapshot();
     for await (const _ of og.export({ branch: 'main' })) void _;
     expect(calls[0]?.url).toBe('http://x/graphs/alpha/query');
@@ -284,7 +284,7 @@ describe('transport bearer auth', () => {
   });
 });
 
-describe('0.14 contract admission', () => {
+describe('0.15 contract admission', () => {
   it('refuses a mismatched discovery before sending data or credentials', async () => {
     const calls: RequestInit[] = [];
     const fetch = vi.fn(async (_url, init) => {
@@ -312,7 +312,7 @@ describe('0.14 contract admission', () => {
       async (_url, init) =>
         new Response(init?.method === 'HEAD' ? null : '{"commit":null}', {
           headers: {
-            'Omnigraph-Http-Api': init?.method === 'HEAD' ? '0.14' : '0.12',
+            'Omnigraph-Http-Api': init?.method === 'HEAD' ? '0.15' : '0.12',
           },
         }),
     ) as typeof globalThis.fetch;
@@ -326,8 +326,8 @@ describe('0.14 contract admission', () => {
   });
 });
 
-describe('0.14 transport boundaries', () => {
-  const header = { 'Omnigraph-Http-Api': '0.14' };
+describe('0.15 transport boundaries', () => {
+  const header = { 'Omnigraph-Http-Api': '0.15' };
   const root = 'https://host.example/proxy/graphs/prefix';
 
   it('probes the configured proxy root before every protected call without credentials', async () => {
@@ -358,11 +358,11 @@ describe('0.14 transport boundaries', () => {
       expect(headers.get('authorization')).toBe(
         index % 2 ? 'Bearer secret' : null,
       );
-      expect(headers.get('Omnigraph-Http-Api')).toBe('0.14');
+      expect(headers.get('Omnigraph-Http-Api')).toBe('0.15');
     }
   });
 
-  it.each(['', '0.12', '0.14, 0.14', '0.14, 0.12'])(
+  it.each(['', '0.12', '0.14', '0.15, 0.15', '0.15, 0.14'])(
     'rejects discovery contract %j before a data request',
     async (value) => {
       const fetch = vi.fn(
@@ -598,7 +598,7 @@ it.each([
   { error: 'branch deleted', code: 'branch_deleted', disposition: { effects: 'none' } },
   { error: 'branch not ready', code: 'branch_not_ready', disposition: { effects: 'none', action: 'unexpected' } },
   { error: 'branch not ready', code: 'branch_not_ready', disposition: { effects: 'unexpected', action: 'refresh' } },
-])('refuses to infer write certainty from an incomplete or unknown 0.14 error body', async (body) => {
+])('refuses to infer write certainty from an incomplete or unknown 0.15 error body', async (body) => {
   const { fetch, calls } = stubFetch({ status: 409, body });
   await expect(new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch }).commits.drop('c'))
     .rejects.toMatchObject({ requestDispatched: true, outcomeUnknown: true });
@@ -635,7 +635,7 @@ it('judges readsWhen on the serialized body, not the caller\'s object', async ()
   // wire, so the request below is a real merge whatever dryRun says.
   const seen: unknown[] = [];
   const t = new Transport({ baseUrl: 'http://x', graphId: 'g', fetch: async (_input, init) => {
-    if (init?.method === 'HEAD') return new Response(null, { headers: { 'Omnigraph-Http-Api': '0.14' } });
+    if (init?.method === 'HEAD') return new Response(null, { headers: { 'Omnigraph-Http-Api': '0.15' } });
     throw new TypeError('socket hang up');
   } });
   const readsWhen = (wire: unknown) => { seen.push(wire); return (wire as { dry_run?: unknown }).dry_run === true; };

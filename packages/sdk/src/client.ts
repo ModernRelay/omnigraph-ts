@@ -13,6 +13,7 @@ import { OperationsResource } from './resources/operations';
 import { QueriesResource } from './resources/queries';
 import { SchemaResource } from './resources/schema';
 import type { ChangeFilterInput } from './resources/changes';
+import { LoadMode, LoadStatus } from './types';
 import type {
   Access,
   Diff,
@@ -26,6 +27,7 @@ import type {
   Ingest,
   IngestInput,
   LoadNdjsonInput,
+  LoadReport,
   MutationInput,
   QueryInput,
   Read,
@@ -42,6 +44,7 @@ const OPAQUE_READ_RESPONSE = new Set(['rows', 'columns']);
 // through load unchanged — keep verbatim. The envelope keys (`type`, `edge`,
 // `from`, `to`) are SDK/wire-defined and already match in both cases.
 const OPAQUE_EXPORT_ROW = new Set(['data']);
+const LOAD_MODES = Object.values(LoadMode);
 
 export interface OmnigraphOptions {
   /** Base URL of the omnigraph-server. e.g. `http://127.0.0.1:8080`. */
@@ -256,56 +259,94 @@ export default class Omnigraph {
     });
   }
 
-  // Reject untyped calls too. An earlier server that accepts the same HTTP
-  // contract can silently ignore check=true and commit the entire batch.
-  private requireWriteLoad(path: string, input: object, opts: CallOptions) {
+  // Read the mode once. A getter must not change a validated mode on the wire.
+  private loadMode(path: string, input: { mode: unknown }, opts: CallOptions): LoadMode {
+    const requested = input?.mode;
+    const mode = LOAD_MODES.find((candidate) => candidate === requested);
+    if (!mode)
+      throw this.t.invalidRequest(
+        'POST',
+        path,
+        requested === 'merge'
+          ? "Load mode 'merge' was removed. Choose 'replace' for whole rows or 'upsert' to preserve omitted fields."
+          : `A load requires an explicit mode from ${LOAD_MODES.join(', ')}.`,
+      );
     if ('check' in input || 'check' in opts)
       throw this.t.invalidRequest(
         'POST',
         path,
-        'The SDK cannot safely request a load check. Older servers may write the batch.',
+        'Use checkLoad or checkLoadNdjson for validation. The SDK refuses the check flag.',
       );
+    return mode;
+  }
+
+  private loadBody(path: string, input: IngestInput, opts: CallOptions) {
+    const mode = this.loadMode(path, input, opts);
+    this.t.checkPostInput(path, input, {
+      data: true, branch: true, from: true, mode: true, check: false,
+    }, opts);
+    return {
+      body: { branch: input.branch, from: input.from, mode, data: input.data },
+      signal: opts.signal,
+      ifActor: opts.ifActor,
+    };
+  }
+
+  private ndjsonBody(path: string, input: LoadNdjsonInput, opts: CallOptions) {
+    const mode = this.loadMode(path, input, opts);
+    this.t.checkPostInput(path, input, {
+      ndjson: true, branch: true, from: true, mode: true, check: false,
+      onError: true, maxRejected: true,
+    }, opts);
+    return {
+      mode,
+      rawBody: { content: input.ndjson, contentType: 'application/x-ndjson' },
+      signal: opts.signal,
+      ifActor: opts.ifActor,
+    };
+  }
+
+  private checkedLoad(path: string, mode: LoadMode, report: LoadReport): LoadReport {
+    if (report?.status !== LoadStatus.CHECKED || report.mode !== mode ||
+        report.commit !== null || report.branchCreated !== false)
+      throw this.t.invalidResponse('POST', path, 'Invalid load check receipt');
+    return report;
   }
 
   /**
-   * Bulk-load NDJSON into a branch. This is a write. Checks are refused.
-   * `mode: 'merge'` upserts entities with stable keys, but is not a request
-   * deduplication protocol. Reconcile an ambiguous response before retrying.
+   * Bulk-load NDJSON into a branch. Use `upsert` to preserve omitted fields
+   * on a match or `replace` to write complete rows. Reconcile an ambiguous
+   * response before retrying. For validation only, use {@link checkLoad}.
    *
    * **Branch creation is opt-in.** Without `from`, the target `branch` must
    * already exist — a missing branch is a {@link NotFoundError} (404), never an
    * implicit fork. Pass `from` to fork-if-missing.
    */
   async load(input: IngestInput, opts: CallOptions = {}): Promise<Ingest> {
-    this.requireWriteLoad('/load', input, opts);
-    this.t.checkPostInput('/load', input, {
-      data: true, branch: true, from: true, mode: true, check: false,
-    }, opts);
-    return this.t.request<Ingest>('POST', '/load', {
-      body: {
-        branch: input.branch,
-        from: input.from,
-        mode: input.mode,
-        data: input.data,
-      },
-      signal: opts.signal,
-      ifActor: opts.ifActor,
-    });
+    return this.t.request<Ingest>('POST', '/load', this.loadBody('/load', input, opts));
+  }
+
+  /** Validate a JSON load without creating a branch or publishing a commit. */
+  async checkLoad(input: IngestInput, opts: CallOptions = {}): Promise<LoadReport> {
+    const request = this.loadBody('/load/check', input, opts);
+    const report = await this.t.request<LoadReport>('POST', '/load/check', request);
+    return this.checkedLoad('/load/check', request.body.mode, report);
   }
 
   /**
    * Load one strict, bounded graph-level NDJSON batch (`POST /load/ndjson`,
-   * `Content-Type: application/x-ndjson`). This is a write. Checks are refused.
+   * `Content-Type: application/x-ndjson`). Use {@link checkLoadNdjson} for validation only.
    * With `onError: 'skip'`, accepted records publish together. Inspect
    * `status`, `rejectedCount` and `rejected` before using the result.
    *
    * Each nonblank line is exactly one node envelope
    * `{"type":"<Node>","data":{...}}` or edge envelope
    * `{"edge":"<Edge>","from":"<src-id>","to":"<dst-id>","data":{...}}`.
-   * Bounded like every keyed load — an oversized batch is refused with a
-   * 413 before any durable effect; split it across requests.
+   * An oversized batch is refused with a 413. Split an incremental load
+   * only if each batch can commit independently. Keep every row of a type
+   * in one request for `overwrite`, which replaces that type in full.
    *
-   * `mode` defaults to `merge` (upserts stable keys, not request deduplication).
+   * Choose an explicit `mode` as for {@link load}.
    * Reconcile an ambiguous response before retrying. **Branch creation is
    * opt-in**: without `from`, the target `branch` must already exist.
    */
@@ -313,23 +354,33 @@ export default class Omnigraph {
     input: LoadNdjsonInput,
     opts: CallOptions = {},
   ): Promise<GraphBatchLoad> {
-    this.requireWriteLoad('/load/ndjson', input, opts);
-    this.t.checkPostInput('/load/ndjson', input, {
-      ndjson: true, branch: true, from: true, mode: true, check: false,
-      onError: true, maxRejected: true,
-    }, opts);
+    const { mode, ...request } = this.ndjsonBody('/load/ndjson', input, opts);
     return this.t.request<GraphBatchLoad>('POST', '/load/ndjson', {
+      ...request,
       query: {
         branch: input.branch,
         from: input.from,
-        mode: input.mode,
+        mode,
         on_error: input.onError,
         max_rejected: input.maxRejected?.toString(),
       },
-      rawBody: { content: input.ndjson, contentType: 'application/x-ndjson' },
-      signal: opts.signal,
-      ifActor: opts.ifActor,
     });
+  }
+
+  /** Validate a raw batch without publishing, including any skip limits. */
+  async checkLoadNdjson(input: LoadNdjsonInput, opts: CallOptions = {}): Promise<LoadReport> {
+    const { mode, ...request } = this.ndjsonBody('/load/ndjson/check', input, opts);
+    const report = await this.t.request<LoadReport>('POST', '/load/ndjson/check', {
+      ...request,
+      query: {
+        branch: input.branch,
+        from: input.from,
+        mode,
+        on_error: input.onError,
+        max_rejected: input.maxRejected?.toString(),
+      },
+    });
+    return this.checkedLoad('/load/ndjson/check', mode, report);
   }
 
   /**

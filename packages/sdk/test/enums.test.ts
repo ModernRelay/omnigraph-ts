@@ -12,7 +12,9 @@ describe('runtime enum constants', () => {
   it('LoadMode values match the wire protocol', () => {
     expect(LoadMode.OVERWRITE).toBe('overwrite');
     expect(LoadMode.APPEND).toBe('append');
-    expect(LoadMode.MERGE).toBe('merge');
+    expect(LoadMode.UPSERT).toBe('upsert');
+    expect(LoadMode.REPLACE).toBe('replace');
+    expect(LoadMode).not.toHaveProperty('MERGE');
   });
 
   it('ErrorCode values match the server enum', () => {
@@ -50,7 +52,7 @@ describe('runtime enum constants', () => {
         base_branch: 'main',
         branch: 'feat',
         branch_created: false,
-        mode: 'merge',
+        mode: 'upsert',
         nodes: [],
         edges: [],
         total_entities: 0,
@@ -58,10 +60,10 @@ describe('runtime enum constants', () => {
       },
     });
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch });
-    // Mode accepts LoadModeType; LoadMode.MERGE is the value.
-    const mode: LoadModeType = LoadMode.MERGE;
+    // Mode accepts LoadModeType; LoadMode.UPSERT is the value.
+    const mode: LoadModeType = LoadMode.UPSERT;
     await og.load({ branch: 'feat', data: '{}\n', mode });
     const body = JSON.parse(calls[0]?.body ?? '{}');
-    expect(body.mode).toBe('merge');
+    expect(body.mode).toBe('upsert');
   });
 });

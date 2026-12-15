@@ -15,7 +15,7 @@ const body = (ready: boolean, status: 'serving' | 'loading' | 'draining') => ({
   shutdown_grace_seconds: 30,
 });
 
-describe('readiness (GET /readyz, 0.14)', () => {
+describe('readiness (GET /readyz)', () => {
   it('returns a serving server camelized', async () => {
     const counts = { current: 1, missing: 2, lagging: 3, incompatible: 0, unbuildable: 0, unsupported: 1 };
     const { fetch, calls } = stubFetch({ status: 200, body: { ...body(true, 'serving'), index_counts: counts } });

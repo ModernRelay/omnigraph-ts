@@ -2,6 +2,7 @@ import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 import Omnigraph, {
   ApiContractError,
   ConflictError,
+  HTTP_API_CONTRACT,
   NotFoundError,
   type BranchDetail,
   type Commit,
@@ -286,7 +287,7 @@ it('accepts the detached u64 version in a complete asCommit receipt without trea
 });
 
 describe('dry-run merge classification', () => {
-  const contract = { 'Omnigraph-Http-Api': '0.14' };
+  const contract = { 'Omnigraph-Http-Api': HTTP_API_CONTRACT };
   const losing = (body?: string) => {
     let posts = 0;
     const fetch = async (_input: unknown, init?: RequestInit) => {
@@ -334,7 +335,7 @@ describe('a merge is classified by the body it sends', () => {
   const lostAnswer = () => {
     const bodies: unknown[] = [];
     const og = new Omnigraph({ baseUrl: 'http://x', graphId: 'g', fetch: async (_input, init) => {
-      if (init?.method === 'HEAD') return new Response(null, { headers: { 'Omnigraph-Http-Api': '0.14' } });
+      if (init?.method === 'HEAD') return new Response(null, { headers: { 'Omnigraph-Http-Api': HTTP_API_CONTRACT } });
       bodies.push(JSON.parse(String(init?.body)));
       throw new TypeError('socket hang up');
     } });

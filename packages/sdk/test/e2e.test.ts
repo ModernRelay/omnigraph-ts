@@ -136,7 +136,7 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
           if (init?.method === 'POST') {
             writes++;
             const headers = new Headers(init.headers);
-            headers.set('Omnigraph-Http-Api', '0.12');
+            headers.set('Omnigraph-Http-Api', '0.14');
             return fetch(input, { ...init, headers });
           }
           return fetch(input, init);
@@ -352,6 +352,14 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       expect(committed.graphCommitId).toBe(ch.commit!.graphCommitId);
       expect(committed.rows).toEqual([{ name, age: 50 }]);
 
+      await expect(og.mutate({
+        query: FIXTURE_QUERIES, name: 'add_person', params: { name, age: 99 }, branch,
+      })).rejects.toMatchObject({
+        status: 409, requestDispatched: true, outcomeUnknown: false,
+        keyConflict: { typeName: 'Person' },
+      });
+      expect(await findPerson(branch, name)).toEqual(committed);
+
       const stale = og.mutate({
         query: FIXTURE_QUERIES, name: 'set_age', params: { name, age: 99 }, branch,
       }, { ifGraphCommit: before.graphCommitId! });
@@ -367,6 +375,17 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       }, { ifGraphCommit: ch.commit!.graphCommitId });
       expect(noOp).toMatchObject({ affectedNodes: 0, affectedEdges: 0, commit: null });
       expect(await findPerson(branch, name)).toEqual(committed);
+
+      await og.mutate({
+        query: 'query keep($name: String) { upsert Person { name: $name } }',
+        branch, params: { name },
+      });
+      expect((await findPerson(branch, name)).rows).toEqual([{ name, age: 50 }]);
+      await og.mutate({
+        query: 'query clear($name: String) { replace Person { name: $name } }',
+        branch, params: { name },
+      });
+      expect((await findPerson(branch, name)).rows).toEqual([{ name }]);
     });
 
     it('stored mutations use the conditional capability route', async () => {
@@ -393,14 +412,14 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
   describe('load', () => {
     // `from` is mandatory for a missing branch under 0.7.0 — without it the
     // server returns 404 (no implicit fork). This test passes `from: 'main'`.
-    it('merge-mode forks a branch and writes rows', async () => {
+    it('upsert forks a branch and writes rows', async () => {
       const branch = `e2e-load-${Date.now()}`;
       const name = `e2e-Carol-${Date.now()}`;
       branchesToCleanup.push(branch);
       const result = await og.load({
         branch,
         from: 'main',
-        mode: LoadMode.MERGE,
+        mode: LoadMode.UPSERT,
         data: JSON.stringify({ type: 'Person', data: { name, age: 33 } }) + '\n',
       });
       expect(result.status).toBe(LoadStatus.PUBLISHED);
@@ -426,6 +445,20 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       });
       expect((r.rows as unknown[]).length).toBe(1);
       expect(r.graphCommitId).toBe(result.commit!.graphCommitId);
+
+      const partial = JSON.stringify({ type: 'Person', data: { name } }) + '\n';
+      const before = await findPerson(branch, name);
+      const checked = await og.checkLoad({ branch, mode: 'replace', data: partial });
+      const raw = await og.checkLoadNdjson({ branch, mode: 'replace', ndjson: partial });
+      for (const report of [checked, raw]) {
+        expect(report).toMatchObject({ status: 'checked', commit: null, branchCreated: false });
+      }
+      expect(await findPerson(branch, name)).toEqual(before);
+      await og.load({ branch, mode: 'upsert', data: partial });
+      expect((await findPerson(branch, name)).rows).toEqual([{ name, age: 33 }]);
+      await og.loadNdjson({ branch, mode: 'replace', ndjson: partial });
+      const rows = (await findPerson(branch, name)).rows;
+      expect(rows).toEqual([{ name }]);
     });
 
     // Raw NDJSON must reach the actual server with its declared content type.
@@ -438,7 +471,7 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       const result = await og.loadNdjson({
         branch,
         from: 'main',
-        mode: LoadMode.MERGE,
+        mode: LoadMode.UPSERT,
         onError: LoadOnError.SKIP,
         maxRejected: 1,
         ndjson: JSON.stringify({ type: 'Person', data: { name, age: 44 } }) + '\ninvalid\n',
@@ -446,10 +479,10 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       expect(result.status).toBe(LoadStatus.PUBLISHED);
       expect(result.rejectedCount).toBe(1);
       expect(result.rejected?.[0]?.line).toBe(2);
-      const empty = await og.loadNdjson({ branch, ndjson: 'invalid\n', onError: 'skip' });
+      const empty = await og.loadNdjson({ branch, mode: 'upsert', ndjson: 'invalid\n', onError: 'skip' });
       expect(empty.status).toBe(LoadStatus.NOTHING_PUBLISHED);
       expect(empty.commit).toBeNull();
-      await expect(og.loadNdjson({ branch, ndjson: 'invalid\n', onError: 'skip', maxRejected: 0 }))
+      await expect(og.loadNdjson({ branch, mode: 'upsert', ndjson: 'invalid\n', onError: 'skip', maxRejected: 0 }))
         .rejects.toMatchObject({ outcomeUnknown: false, code: 'bad_request' });
       expect(result.branch).toBe(branch);
       expect(result.nodes).toEqual([{ name: 'Person', entitiesLoaded: 1 }]);
@@ -625,7 +658,7 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       ).rejects.toBeInstanceOf(BadRequestError);
     });
   });
-  describe('0.14 contract workflows', () => {
+  describe('0.15 contract workflows', () => {
     it('reports actor identity and refuses a mismatched expectation before effects', async () => {
       const access = await og.access({ branch: 'main' });
       expect(access.actorId).toBe('default');
@@ -847,7 +880,7 @@ describe.skipIf(!E2E_ENABLED)('e2e: live omnigraph-server', () => {
       expect((await og.schema.get()).schemaSource).toContain('bio: String?');
       expect((await og.graph('gamma').schema.get()).schemaSource).toContain('bio: String?');
       expect((await reader.mutate(mutation)).affectedNodes).toBe(1);
-      const gamma = await og.graph('gamma').load({ branch: 'main', mode: 'merge', data: '{"type":"Person","data":{"name":"Temporary"}}\n' });
+      const gamma = await og.graph('gamma').load({ branch: 'main', mode: 'upsert', data: '{"type":"Person","data":{"name":"Temporary"}}\n' });
       expect(gamma.commit).toBeTruthy();
       const peerBefore = await og.graph('beta').query({ query: FIXTURE_QUERIES, name: 'find_person', params: { name: 'Alice' } });
       writeFileSync(configPath, config);

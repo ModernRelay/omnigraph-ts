@@ -7,6 +7,14 @@ in their GitHub release notes.
 
 ## Unreleased
 
+- HTTP contract `0.15` requires matching server and client upgrades. GQ
+  `insert` refuses existing keys. Use `upsert` to preserve omitted fields
+  or `replace` to supply a complete row.
+- `load` and `loadNdjson` require an explicit `mode`. Replace the former
+  `merge` mode and default with `replace` for whole rows. Choose `upsert`
+  for partial updates to keyed rows. `append` and `overwrite` remain available.
+- `checkLoad` and `checkLoadNdjson` validate without creating a branch or
+  publishing. Both call dedicated check routes and never retry as writes.
 - Branch creation and merge, both load methods, mutations and stored query
   calls reject unknown input fields and call options with `ConfigurationError`
   before dispatch. Pass `dryRun` in the merge input and remove extra keys
